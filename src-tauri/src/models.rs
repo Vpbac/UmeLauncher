@@ -55,8 +55,23 @@ pub struct Account {
     pub skin_path: Option<String>,
     #[serde(default)]
     pub skin_model: Option<String>,
+    #[serde(default)]
+    pub skin_source: Option<String>,
+    #[serde(default)]
+    pub skin_username_override: Option<String>,
     pub created_at: String,
     pub last_used_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedSkin {
+    pub username: String,
+    pub found: bool,
+    pub source: Option<String>,
+    pub model: String,
+    pub skin_data_url: Option<String>,
+    pub saved_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +147,19 @@ pub struct UpdateInstanceRequest {
     pub fullscreen: Option<bool>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+pub fn default_skin_providers() -> Vec<String> {
+    vec![
+        "mojang".to_string(),
+        "elyby".to_string(),
+        "littleskin".to_string(),
+        "tlauncher".to_string(),
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherSettings {
@@ -146,6 +174,10 @@ pub struct LauncherSettings {
     pub close_launcher_on_launch: bool,
     pub concurrent_downloads: u32,
     pub active_account_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub enable_multi_platform_skins: bool,
+    #[serde(default = "default_skin_providers")]
+    pub skin_providers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

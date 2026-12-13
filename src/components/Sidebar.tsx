@@ -4,6 +4,7 @@ import {
   Compass,
   Cpu,
   Users,
+  Shirt,
   Settings,
   ChevronUp,
   Plus,
@@ -15,7 +16,7 @@ import type { Account, SystemSpecs } from "../types/launcher";
 import { formatMb } from "../utils/format";
 import { SkinPreview } from "./SkinPreview";
 
-export type NavTab = "instances" | "discover" | "optimizer" | "accounts" | "settings";
+export type NavTab = "instances" | "discover" | "optimizer" | "accounts" | "skins" | "settings";
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -35,6 +36,7 @@ const NAV_ITEMS: { id: NavTab; label: string; sublabel: string; icon: typeof Box
   { id: "discover", label: "Discover & Import", sublabel: "Modpacks & Mods", icon: Compass },
   { id: "optimizer", label: "FPS Optimizer", sublabel: "JVM, Java & OS", icon: Cpu },
   { id: "accounts", label: "Accounts", sublabel: "Offline Profiles", icon: Users },
+  { id: "skins", label: "Skins", sublabel: "Character & Sync", icon: Shirt },
   { id: "settings", label: "Settings", sublabel: "Launcher Config", icon: Settings },
 ];
 

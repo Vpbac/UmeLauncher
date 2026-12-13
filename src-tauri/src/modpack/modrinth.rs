@@ -558,3 +558,265 @@ pub async fn install_fps_mod_pack(
 
     Ok(installed)
 }
+
+const CUSTOM_SKIN_LOADER_PROJECT_ID: &str = "idMHQ4n2";
+
+fn primary_jar_filename(ver: &ModrinthVersion) -> Option<&str> {
+    ver.files
+        .iter()
+        .find(|f| f.primary && f.filename.to_ascii_lowercase().ends_with(".jar"))
+        .or_else(|| ver.files.iter().find(|f| f.primary))
+        .or_else(|| ver.files.first())
+        .map(|f| f.filename.as_str())
+}
+
+fn is_csl_universal_version(ver: &ModrinthVersion) -> bool {
+    let fname_is_univ = primary_jar_filename(ver)
+        .map(|n| n.to_ascii_lowercase().contains("universal"))
+        .unwrap_or(false);
+    let ver_is_univ = ver.version_number.to_ascii_lowercase().contains("universal");
+    fname_is_univ || ver_is_univ
+}
+
+/// Filters CustomSkinLoader Modrinth versions to pick the loader-specific non-conflicting JAR.
+/// For Forge, strictly excludes `CustomSkinLoader_Universal-*` (which causes JPMS split-package
+/// crashes on Forge 1.17–1.20.x with mods like Entity Texture Features) and selects ForgeV2/ForgeActive/ForgeV1.
+pub fn filter_csl_versions_for_loader(
+    versions: Vec<ModrinthVersion>,
+    loader: ModLoader,
+) -> Vec<ModrinthVersion> {
+    match loader {
+        ModLoader::Forge => {
+            let non_univ: Vec<ModrinthVersion> = versions
+                .into_iter()
+                .filter(|v| !is_csl_universal_version(v))
+                .collect();
+            let forge_named: Vec<ModrinthVersion> = non_univ
+                .iter()
+                .filter(|v| {
+                    primary_jar_filename(v)
+                        .map(|n| n.to_ascii_lowercase().contains("forge"))
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            if !forge_named.is_empty() {
+                forge_named
+            } else {
+                non_univ
+            }
+        }
+        ModLoader::NeoForge => {
+            let non_univ: Vec<ModrinthVersion> = versions
+                .iter()
+                .filter(|v| {
+                    !is_csl_universal_version(v)
+                        && primary_jar_filename(v)
+                            .map(|n| {
+                                let l = n.to_ascii_lowercase();
+                                l.contains("neoforge") || l.contains("forge")
+                            })
+                            .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            if !non_univ.is_empty() {
+                non_univ
+            } else {
+                versions
+            }
+        }
+        ModLoader::Fabric | ModLoader::Quilt => {
+            let fabric_named: Vec<ModrinthVersion> = versions
+                .iter()
+                .filter(|v| {
+                    !is_csl_universal_version(v)
+                        && primary_jar_filename(v)
+                            .map(|n| {
+                                let l = n.to_ascii_lowercase();
+                                l.contains("fabric") || l.contains("quilt")
+                            })
+                            .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            if !fabric_named.is_empty() {
+                fabric_named
+            } else {
+                versions
+            }
+        }
+        ModLoader::Vanilla => Vec::new(),
+    }
+}
+
+/// Removes incompatible `CustomSkinLoader_Universal-*.jar` files on Forge (and stale
+/// `<game_dir>/CustomSkinLoader/Core`) so they can be replaced by the Forge-specific JAR.
+/// Does NOT touch `.jar.disabled` files so user disabling is respected.
+pub fn cleanup_incompatible_csl_universal(game_dir: &std::path::Path, loader: ModLoader) -> bool {
+    if loader != ModLoader::Forge {
+        return false;
+    }
+    let mods_dir = game_dir.join("mods");
+    let Ok(entries) = fs::read_dir(&mods_dir) else {
+        return false;
+    };
+    let mut removed_any = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+            let lower = fname.to_ascii_lowercase();
+            if lower.contains("customskinloader")
+                && lower.contains("universal")
+                && lower.ends_with(".jar")
+            {
+                if fs::remove_file(&path).is_ok() {
+                    removed_any = true;
+                }
+            }
+        }
+    }
+    if removed_any {
+        let core_path = game_dir.join("CustomSkinLoader").join("Core");
+        if core_path.is_dir() {
+            let _ = fs::remove_dir_all(&core_path);
+        } else if core_path.is_file() {
+            let _ = fs::remove_file(&core_path);
+        }
+    }
+    removed_any
+}
+
+/// Checks whether `<game_dir>/mods/` already contains a CustomSkinLoader JAR
+/// (either enabled `.jar` or user-disabled `.jar.disabled`).
+pub fn has_custom_skin_loader_in_mods(game_dir: &std::path::Path) -> bool {
+    let mods_dir = game_dir.join("mods");
+    let Ok(entries) = fs::read_dir(&mods_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+            let lower = fname.to_ascii_lowercase();
+            if lower.contains("customskinloader")
+                && (lower.ends_with(".jar") || lower.ends_with(".jar.disabled"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Ensures CustomSkinLoader (`idMHQ4n2` on Modrinth) is installed in `<game_dir>/mods/`
+/// for modded instances. Returns `Ok(None)` for Vanilla or if already installed/disabled,
+/// or `Ok(Some(filename))` when newly installed.
+pub async fn ensure_custom_skin_loader_installed(
+    client: &reqwest::Client,
+    game_dir: &std::path::Path,
+    mc_version: &str,
+    loader: ModLoader,
+    cache_root: &std::path::Path,
+) -> Result<Option<String>> {
+    if loader == ModLoader::Vanilla {
+        return Ok(None);
+    }
+
+    // Auto-migrate: remove incompatible CustomSkinLoader_Universal-*.jar on Forge before checking
+    cleanup_incompatible_csl_universal(game_dir, loader);
+
+    if has_custom_skin_loader_in_mods(game_dir) {
+        return Ok(None);
+    }
+
+    // 1. Try exact (mc_version, loader) match on Modrinth, filtered for loader-specific JAR
+    let exact = get_modrinth_versions(
+        client,
+        CUSTOM_SKIN_LOADER_PROJECT_ID,
+        Some(mc_version),
+        Some(loader),
+    )
+    .await
+    .unwrap_or_default();
+    let mut versions = filter_csl_versions_for_loader(exact, loader);
+
+    // 2. Fallback: fetch all versions for this loader, filter for loader-specific JAR,
+    //    and prefer matching major.minor (e.g. "1.20") or latest compatible release
+    if versions.is_empty() {
+        let all_for_loader = filter_csl_versions_for_loader(
+            get_modrinth_versions(
+                client,
+                CUSTOM_SKIN_LOADER_PROJECT_ID,
+                None,
+                Some(loader),
+            )
+            .await
+            .unwrap_or_default(),
+            loader,
+        );
+
+        let major_minor: String = mc_version
+            .split('.')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(".");
+
+        let same_minor: Vec<ModrinthVersion> = all_for_loader
+            .iter()
+            .filter(|v| {
+                v.game_versions.iter().any(|gv| {
+                    gv == mc_version || (!major_minor.is_empty() && gv.starts_with(&major_minor))
+                })
+            })
+            .cloned()
+            .collect();
+
+        versions = if !same_minor.is_empty() {
+            same_minor
+        } else {
+            all_for_loader
+        };
+    }
+
+    let Some(best) = pick_best_version(versions) else {
+        return Ok(None);
+    };
+
+    let jar_file = best
+        .files
+        .iter()
+        .find(|f| f.primary && f.filename.to_ascii_lowercase().ends_with(".jar"))
+        .or_else(|| best.files.iter().find(|f| f.primary))
+        .or_else(|| best.files.first())
+        .context("CustomSkinLoader version contains no downloadable files")?;
+
+    let safe_fname = PathBuf::from(&jar_file.filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("CustomSkinLoader.jar")
+        .to_string();
+
+    let mods_dir = game_dir.join("mods");
+    fs::create_dir_all(&mods_dir)
+        .with_context(|| format!("Failed to create mods dir: {}", mods_dir.display()))?;
+    let dest = safe_join_relative(&mods_dir, &safe_fname)?;
+
+    download_file_streaming_cached(
+        client,
+        &jar_file.url,
+        &dest,
+        jar_file.sha1.as_deref(),
+        jar_file.sha512.as_deref(),
+        Some(cache_root),
+        None,
+    )
+    .await?;
+
+    Ok(Some(safe_fname))
+}

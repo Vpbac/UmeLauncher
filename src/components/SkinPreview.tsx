@@ -6,6 +6,7 @@ interface SkinPreviewProps {
   skinDataUrl?: string | null;
   model?: string | null;
   variant?: "body" | "head";
+  facing?: "front" | "back";
   size?: number;
   className?: string;
 }
@@ -15,6 +16,7 @@ export function SkinPreview({
   skinDataUrl,
   model = "classic",
   variant = "body",
+  facing = "front",
   size,
   className = "",
 }: SkinPreviewProps) {
@@ -24,7 +26,6 @@ export function SkinPreview({
   const isSlim = (model ?? "classic").toLowerCase() === "slim";
   const avatar = getAvatarStyle(username || "Player");
 
-  // Logical dimensions
   const headPx = size ?? 40;
   const bodyScale = size ? Math.max(2, Math.floor(size / 32)) : 5;
   const canvasWidth = variant === "head" ? headPx : 16 * bodyScale;
@@ -52,78 +53,158 @@ export function SkinPreview({
       const isModern64 = img.height >= 64;
 
       if (variant === "head") {
-        // Head base (8,8,8,8) + Hat overlay (40,8,8,8)
         const pad = Math.max(1, Math.round(canvas.width * 0.05));
         const inner = canvas.width - pad * 2;
-        ctx.drawImage(img, 8, 8, 8, 8, pad, pad, inner, inner);
-        ctx.drawImage(img, 40, 8, 8, 8, 0, 0, canvas.width, canvas.height);
+        const headX = facing === "back" ? 24 : 8;
+        const hatX = facing === "back" ? 56 : 40;
+        ctx.drawImage(img, headX, 8, 8, 8, pad, pad, inner, inner);
+        ctx.drawImage(img, hatX, 8, 8, 8, 0, 0, canvas.width, canvas.height);
         setLoaded(true);
         return;
       }
 
-      // Full-body front view in 16x32 Minecraft pixel grid scaled by bodyScale
       const s = bodyScale;
       const armW = isSlim ? 3 : 4;
-      const rightArmX = isSlim ? 1 : 0;
-      const leftArmX = 12;
+      const leftSlotX = isSlim ? 1 : 0;
+      const rightSlotX = 12;
 
-      // Head (x=4..12, y=0..8)
-      ctx.drawImage(img, 8, 8, 8, 8, 4 * s, 0, 8 * s, 8 * s);
-      // Hat overlay slightly expanded for crisp depth
-      ctx.drawImage(
-        img,
-        40,
-        8,
-        8,
-        8,
-        4 * s - Math.round(s * 0.25),
-        0,
-        8 * s + Math.round(s * 0.5),
-        8 * s + Math.round(s * 0.25)
-      );
+      if (facing === "front") {
+        // Head + Hat (front)
+        ctx.drawImage(img, 8, 8, 8, 8, 4 * s, 0, 8 * s, 8 * s);
+        ctx.drawImage(
+          img,
+          40,
+          8,
+          8,
+          8,
+          4 * s - Math.round(s * 0.25),
+          0,
+          8 * s + Math.round(s * 0.5),
+          8 * s + Math.round(s * 0.25)
+        );
 
-      // Torso (x=4..12, y=8..20)
-      ctx.drawImage(img, 20, 20, 8, 12, 4 * s, 8 * s, 8 * s, 12 * s);
-      if (isModern64) {
-        ctx.drawImage(img, 20, 36, 8, 12, 4 * s, 8 * s, 8 * s, 12 * s);
-      }
+        // Torso + Jacket (front)
+        ctx.drawImage(img, 20, 20, 8, 12, 4 * s, 8 * s, 8 * s, 12 * s);
+        if (isModern64) {
+          ctx.drawImage(img, 20, 36, 8, 12, 4 * s, 8 * s, 8 * s, 12 * s);
+        }
 
-      // Right Arm (viewer's left: x=rightArmX, y=8..20)
-      ctx.drawImage(img, 44, 20, armW, 12, rightArmX * s, 8 * s, armW * s, 12 * s);
-      if (isModern64) {
-        ctx.drawImage(img, 44, 36, armW, 12, rightArmX * s, 8 * s, armW * s, 12 * s);
-      }
+        // Right Arm (viewer's left)
+        ctx.drawImage(img, 44, 20, armW, 12, leftSlotX * s, 8 * s, armW * s, 12 * s);
+        if (isModern64) {
+          ctx.drawImage(img, 44, 36, armW, 12, leftSlotX * s, 8 * s, armW * s, 12 * s);
+        }
 
-      // Left Arm (viewer's right: x=12, y=8..20)
-      if (isModern64) {
-        ctx.drawImage(img, 36, 52, armW, 12, leftArmX * s, 8 * s, armW * s, 12 * s);
-        ctx.drawImage(img, 52, 52, armW, 12, leftArmX * s, 8 * s, armW * s, 12 * s);
+        // Left Arm (viewer's right)
+        if (isModern64) {
+          ctx.drawImage(img, 36, 52, armW, 12, rightSlotX * s, 8 * s, armW * s, 12 * s);
+          ctx.drawImage(img, 52, 52, armW, 12, rightSlotX * s, 8 * s, armW * s, 12 * s);
+        } else {
+          ctx.save();
+          ctx.translate((rightSlotX + armW) * s, 8 * s);
+          ctx.scale(-1, 1);
+          ctx.drawImage(img, 44, 20, armW, 12, 0, 0, armW * s, 12 * s);
+          ctx.restore();
+        }
+
+        // Right Leg (viewer's left)
+        ctx.drawImage(img, 4, 20, 4, 12, 4 * s, 20 * s, 4 * s, 12 * s);
+        if (isModern64) {
+          ctx.drawImage(img, 4, 36, 4, 12, 4 * s, 20 * s, 4 * s, 12 * s);
+        }
+
+        // Left Leg (viewer's right)
+        if (isModern64) {
+          ctx.drawImage(img, 20, 52, 4, 12, 8 * s, 20 * s, 4 * s, 12 * s);
+          ctx.drawImage(img, 4, 52, 4, 12, 8 * s, 20 * s, 4 * s, 12 * s);
+        } else {
+          ctx.save();
+          ctx.translate(12 * s, 20 * s);
+          ctx.scale(-1, 1);
+          ctx.drawImage(img, 4, 20, 4, 12, 0, 0, 4 * s, 12 * s);
+          ctx.restore();
+        }
       } else {
-        // Legacy 64x32: mirror right arm
-        ctx.save();
-        ctx.translate((leftArmX + armW) * s, 8 * s);
-        ctx.scale(-1, 1);
-        ctx.drawImage(img, 44, 20, armW, 12, 0, 0, armW * s, 12 * s);
-        ctx.restore();
-      }
+        // BACK VIEW
+        const rightArmBackU = isSlim ? 51 : 52;
+        const leftArmBackU = isSlim ? 43 : 44;
+        const leftArmSleeveBackU = isSlim ? 59 : 60;
 
-      // Right Leg (viewer's left: x=4..8, y=20..32)
-      ctx.drawImage(img, 4, 20, 4, 12, 4 * s, 20 * s, 4 * s, 12 * s);
-      if (isModern64) {
-        ctx.drawImage(img, 4, 36, 4, 12, 4 * s, 20 * s, 4 * s, 12 * s);
-      }
+        // Head + Hat (back)
+        ctx.drawImage(img, 24, 8, 8, 8, 4 * s, 0, 8 * s, 8 * s);
+        ctx.drawImage(
+          img,
+          56,
+          8,
+          8,
+          8,
+          4 * s - Math.round(s * 0.25),
+          0,
+          8 * s + Math.round(s * 0.5),
+          8 * s + Math.round(s * 0.25)
+        );
 
-      // Left Leg (viewer's right: x=8..12, y=20..32)
-      if (isModern64) {
-        ctx.drawImage(img, 20, 52, 4, 12, 8 * s, 20 * s, 4 * s, 12 * s);
-        ctx.drawImage(img, 4, 52, 4, 12, 8 * s, 20 * s, 4 * s, 12 * s);
-      } else {
-        // Legacy 64x32: mirror right leg
-        ctx.save();
-        ctx.translate(12 * s, 20 * s);
-        ctx.scale(-1, 1);
-        ctx.drawImage(img, 4, 20, 4, 12, 0, 0, 4 * s, 12 * s);
-        ctx.restore();
+        // Torso + Jacket (back)
+        ctx.drawImage(img, 32, 20, 8, 12, 4 * s, 8 * s, 8 * s, 12 * s);
+        if (isModern64) {
+          ctx.drawImage(img, 32, 36, 8, 12, 4 * s, 8 * s, 8 * s, 12 * s);
+        }
+
+        // Character's Left Arm (viewer's left in back view)
+        if (isModern64) {
+          ctx.drawImage(img, leftArmBackU, 52, armW, 12, leftSlotX * s, 8 * s, armW * s, 12 * s);
+          ctx.drawImage(
+            img,
+            leftArmSleeveBackU,
+            52,
+            armW,
+            12,
+            leftSlotX * s,
+            8 * s,
+            armW * s,
+            12 * s
+          );
+        } else {
+          ctx.save();
+          ctx.translate((leftSlotX + armW) * s, 8 * s);
+          ctx.scale(-1, 1);
+          ctx.drawImage(img, rightArmBackU, 20, armW, 12, 0, 0, armW * s, 12 * s);
+          ctx.restore();
+        }
+
+        // Character's Right Arm (viewer's right in back view)
+        ctx.drawImage(img, rightArmBackU, 20, armW, 12, rightSlotX * s, 8 * s, armW * s, 12 * s);
+        if (isModern64) {
+          ctx.drawImage(
+            img,
+            rightArmBackU,
+            36,
+            armW,
+            12,
+            rightSlotX * s,
+            8 * s,
+            armW * s,
+            12 * s
+          );
+        }
+
+        // Character's Left Leg (viewer's left in back view)
+        if (isModern64) {
+          ctx.drawImage(img, 28, 52, 4, 12, 4 * s, 20 * s, 4 * s, 12 * s);
+          ctx.drawImage(img, 12, 52, 4, 12, 4 * s, 20 * s, 4 * s, 12 * s);
+        } else {
+          ctx.save();
+          ctx.translate(8 * s, 20 * s);
+          ctx.scale(-1, 1);
+          ctx.drawImage(img, 12, 20, 4, 12, 0, 0, 4 * s, 12 * s);
+          ctx.restore();
+        }
+
+        // Character's Right Leg (viewer's right in back view)
+        ctx.drawImage(img, 12, 20, 4, 12, 8 * s, 20 * s, 4 * s, 12 * s);
+        if (isModern64) {
+          ctx.drawImage(img, 12, 36, 4, 12, 8 * s, 20 * s, 4 * s, 12 * s);
+        }
       }
 
       setLoaded(true);
@@ -136,7 +217,7 @@ export function SkinPreview({
     return () => {
       cancelled = true;
     };
-  }, [skinDataUrl, isSlim, variant, bodyScale, headPx]);
+  }, [skinDataUrl, isSlim, variant, facing, bodyScale, headPx]);
 
   const showCanvas = Boolean(skinDataUrl && loaded);
 
@@ -150,7 +231,7 @@ export function SkinPreview({
         className={`${showCanvas ? "" : "hidden"} ${
           variant === "head"
             ? "rounded-lg shadow"
-            : "drop-shadow-[0_10px_18px_rgba(0,0,0,0.55)]"
+            : "drop-shadow-[0_14px_24px_rgba(0,0,0,0.65)]"
         }`}
       />
       {!showCanvas &&
@@ -166,18 +247,18 @@ export function SkinPreview({
         ) : (
           <div
             style={{ width: canvasWidth, height: canvasHeight }}
-            className="rounded-xl bg-hyper-bg/80 border border-hyper-border/70 flex flex-col items-center justify-center gap-2 p-2"
+            className="rounded-2xl bg-hyper-bg/70 border border-hyper-border/70 flex flex-col items-center justify-center gap-2.5 p-3"
           >
             <div
-              className={`w-12 h-12 rounded-xl bg-gradient-to-br ${avatar.gradient} flex flex-col items-center justify-center text-slate-950 font-black text-base shadow`}
+              className={`w-14 h-14 rounded-xl bg-gradient-to-br ${avatar.gradient} flex flex-col items-center justify-center text-slate-950 font-black text-lg shadow`}
             >
               <span>{avatar.initials}</span>
-              <span className="text-[8px] font-bold uppercase -mt-1 opacity-80">
+              <span className="text-[9px] font-bold uppercase -mt-1 opacity-80">
                 {isSlim ? "Alex" : "Steve"}
               </span>
             </div>
-            <span className="text-[10px] text-slate-500 text-center leading-tight">
-              Default {isSlim ? "Slim" : "Classic"}
+            <span className="text-[11px] text-slate-500 text-center leading-tight">
+              Default {isSlim ? "Slim" : "Classic"} ({facing})
             </span>
           </div>
         ))}

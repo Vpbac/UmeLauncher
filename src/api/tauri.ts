@@ -18,6 +18,7 @@ import type {
   ModrinthVersion,
   PrelaunchOptimizationResult,
   RecommendedFpsMod,
+  ResolvedSkin,
   SystemSpecs,
   UpdateInstanceRequest,
 } from "../types/launcher";
@@ -45,18 +46,32 @@ export function setActiveAccount(
 }
 
 // ============================================================================
-// Local PNG Skins
+// Skins
 // ============================================================================
+
+export function resolvePlayerSkin(
+  username: string,
+  preferredSource?: string | null
+): Promise<ResolvedSkin> {
+  return invoke<ResolvedSkin>("resolve_player_skin", {
+    username,
+    preferredSource: preferredSource ?? null,
+  });
+}
 
 export function setAccountSkin(
   accountId: string,
   skinPath: string | null,
-  skinModel?: string | null
+  skinModel?: string | null,
+  skinSource?: string | null,
+  skinUsernameOverride?: string | null
 ): Promise<Account> {
   return invoke<Account>("set_account_skin", {
     accountId,
     skinPath,
     skinModel: skinModel ?? null,
+    skinSource: skinSource ?? null,
+    skinUsernameOverride: skinUsernameOverride ?? null,
   });
 }
 

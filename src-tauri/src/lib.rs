@@ -13,7 +13,8 @@ use tauri::State;
 use tokio::sync::Mutex;
 
 use crate::models::{
-    Account, CreateInstanceRequest, Instance, LauncherSettings, LogEntry, UpdateInstanceRequest,
+    Account, CreateInstanceRequest, Instance, LauncherSettings, LogEntry, ResolvedSkin,
+    UpdateInstanceRequest,
 };
 use crate::storage::Storage;
 
@@ -87,15 +88,50 @@ fn set_active_account(
 }
 
 #[tauri::command]
+async fn resolve_player_skin(
+    state: State<'_, AppState>,
+    username: String,
+    preferred_source: Option<String>,
+) -> Result<ResolvedSkin, String> {
+    let cache_dir = state.storage.cache_dir();
+    let providers = state.storage.get_settings().skin_providers;
+    skins::resolve_player_skin_impl(
+        &state.http_client,
+        &cache_dir,
+        &username,
+        preferred_source.as_deref(),
+        &providers,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn set_account_skin(
     state: State<'_, AppState>,
     account_id: String,
     skin_path: Option<String>,
     skin_model: Option<String>,
+    skin_source: Option<String>,
+    skin_username_override: Option<String>,
 ) -> Result<Account, String> {
+    let persisted_path = match skin_path.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(src) => Some(
+            skins::copy_skin_to_account_storage(state.storage.base_dir(), &account_id, src)
+                .map_err(|e| e.to_string())?,
+        ),
+        None => None,
+    };
+
     state
         .storage
-        .set_account_skin(&account_id, skin_path, skin_model)
+        .set_account_skin(
+            &account_id,
+            persisted_path,
+            skin_model,
+            skin_source,
+            skin_username_override,
+        )
         .map_err(|e| e.to_string())
 }
 
@@ -216,6 +252,7 @@ pub fn run() {
             create_offline_account,
             delete_account,
             set_active_account,
+            resolve_player_skin,
             set_account_skin,
             get_local_skin_data_url,
             // Instances & Settings

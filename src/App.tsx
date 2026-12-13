@@ -26,6 +26,7 @@ import { InstancesPage } from "./pages/InstancesPage";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { OptimizerPage } from "./pages/OptimizerPage";
 import { AccountsPage } from "./pages/AccountsPage";
+import { SkinsPage } from "./pages/SkinsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 interface GameLogPayload {
@@ -68,6 +69,7 @@ function LauncherShell() {
 
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
+  const [skinAccountId, setSkinAccountId] = useState<string | null>(null);
 
   const [runningMap, setRunningMap] = useState<
     Record<string, { pid: number; startedAt: string }>
@@ -574,15 +576,31 @@ function LauncherShell() {
             accounts={accounts}
             activeAccountId={activeAccount?.id ?? null}
             skinCache={skinCache}
+            onCreateAccount={handleCreateAccount}
+            onSwitchAccount={handleSwitchAccount}
+            onDeleteAccount={handleDeleteAccount}
+            onCustomizeSkin={(accId) => {
+              setSkinAccountId(accId);
+              setActiveTab("skins");
+            }}
+          />
+        )}
+
+        {activeTab === "skins" && (
+          <SkinsPage
+            accounts={accounts}
+            selectedAccountId={skinAccountId ?? activeAccount?.id ?? null}
+            onSelectAccount={(accId) => setSkinAccountId(accId)}
+            skinCache={skinCache}
             onSkinLoaded={(accountId, dataUrl) =>
               setSkinCache((prev) => ({ ...prev, [accountId]: dataUrl }))
             }
             onAccountUpdated={(updated) =>
               setAccounts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
             }
-            onCreateAccount={handleCreateAccount}
-            onSwitchAccount={handleSwitchAccount}
-            onDeleteAccount={handleDeleteAccount}
+            settings={settings}
+            onSaveSettings={handleSaveSettings}
+            onGoAccounts={() => setActiveTab("accounts")}
           />
         )}
 

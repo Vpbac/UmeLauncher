@@ -20,6 +20,7 @@ import type {
   ModrinthVersion,
   PrelaunchOptimizationResult,
   RecommendedFpsMod,
+  ResolvedSkin,
   SystemSpecs,
   UpdateInstanceRequest,
 } from "../types/launcher";
@@ -104,6 +105,8 @@ let mockSettings: LauncherSettings = {
   closeLauncherOnLaunch: false,
   concurrentDownloads: 8,
   activeAccountId: "acc-preview-1",
+  enableMultiPlatformSkins: true,
+  skinProviders: ["mojang", "elyby", "littleskin", "tlauncher"],
 };
 
 let mockInstances: Instance[] = [
@@ -203,13 +206,38 @@ export const api = {
     return { ...mockSettings };
   },
 
+  async resolvePlayerSkin(
+    username: string,
+    preferredSource?: string | null
+  ): Promise<ResolvedSkin> {
+    if (isTauriRuntime()) {
+      return tauriApi.resolvePlayerSkin(username, preferredSource);
+    }
+    return {
+      username,
+      found: false,
+      source: preferredSource ?? null,
+      model: "classic",
+      skinDataUrl: null,
+      savedPath: null,
+    };
+  },
+
   async setAccountSkin(
     accountId: string,
     skinPath: string | null,
-    skinModel?: string | null
+    skinModel?: string | null,
+    skinSource?: string | null,
+    skinUsernameOverride?: string | null
   ): Promise<Account> {
     if (isTauriRuntime()) {
-      return tauriApi.setAccountSkin(accountId, skinPath, skinModel);
+      return tauriApi.setAccountSkin(
+        accountId,
+        skinPath,
+        skinModel,
+        skinSource,
+        skinUsernameOverride
+      );
     }
     let updated: Account | null = null;
     mockAccounts = mockAccounts.map((acc) => {
@@ -218,6 +246,8 @@ export const api = {
         ...acc,
         skinPath: skinPath ?? null,
         skinModel: skinModel ?? "classic",
+        skinSource: skinSource ?? null,
+        skinUsernameOverride: skinUsernameOverride ?? null,
       };
       return updated;
     });

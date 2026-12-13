@@ -7,8 +7,8 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::models::{
-    Account, AccountType, CreateInstanceRequest, GcProfile, Instance, LauncherSettings,
-    UpdateInstanceRequest,
+    default_skin_providers, Account, AccountType, CreateInstanceRequest, GcProfile, Instance,
+    LauncherSettings, UpdateInstanceRequest,
 };
 
 /// Generates a deterministic offline UUID v3 from `OfflinePlayer:<name>`.
@@ -64,6 +64,8 @@ impl Storage {
                 close_launcher_on_launch: false,
                 concurrent_downloads: 8,
                 active_account_id: accounts.first().map(|a| a.id.clone()),
+                enable_multi_platform_skins: true,
+                skin_providers: default_skin_providers(),
             }
         });
 
@@ -186,6 +188,8 @@ impl Storage {
             skin_url: None,
             skin_path: None,
             skin_model: Some("classic".to_string()),
+            skin_source: None,
+            skin_username_override: None,
             created_at: Utc::now().to_rfc3339(),
             last_used_at: None,
         };
@@ -242,6 +246,8 @@ impl Storage {
         account_id: &str,
         skin_path: Option<String>,
         skin_model: Option<String>,
+        skin_source: Option<String>,
+        skin_username_override: Option<String>,
     ) -> Result<Account> {
         let mut accounts = self.accounts.lock().unwrap();
         let acc = accounts
@@ -267,6 +273,12 @@ impl Storage {
                 .unwrap_or("classic")
                 .to_string(),
         );
+        acc.skin_source = skin_source
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        acc.skin_username_override = skin_username_override
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty());
 
         let updated = acc.clone();
         self.save_json(&self.accounts_path(), &*accounts)?;

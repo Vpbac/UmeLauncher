@@ -24,8 +24,19 @@ export interface Account {
   skinUrl: string | null;
   skinPath?: string | null;
   skinModel?: string | null;
+  skinSource?: string | null;
+  skinUsernameOverride?: string | null;
   createdAt: string;
   lastUsedAt: string | null;
+}
+
+export interface ResolvedSkin {
+  username: string;
+  found: boolean;
+  source: string | null;
+  model: string;
+  skinDataUrl: string | null;
+  savedPath: string | null;
 }
 
 export interface Instance {
@@ -92,6 +103,8 @@ export interface LauncherSettings {
   closeLauncherOnLaunch: boolean;
   concurrentDownloads: number;
   activeAccountId: string | null;
+  enableMultiPlatformSkins?: boolean;
+  skinProviders?: string[];
 }
 
 export interface McVersionInfo {

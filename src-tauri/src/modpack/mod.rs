@@ -3,6 +3,7 @@ pub mod modrinth;
 pub mod mods;
 
 pub use archive::repair_instance_assets;
+pub use modrinth::ensure_custom_skin_loader_installed;
 
 use std::path::PathBuf;
 
@@ -160,6 +161,7 @@ mod tests {
     use zip::ZipWriter;
 
     use super::archive::*;
+    use super::ensure_custom_skin_loader_installed;
     use super::mods::*;
     use crate::models::{ModLoader, ModpackFormat};
 
@@ -637,6 +639,129 @@ displayName="Embeddium"
         assert!(actions2.is_empty());
 
         let _ = fs::remove_dir_all(&game_dir);
+    }
+
+    #[tokio::test]
+    async fn test_ensure_custom_skin_loader_short_circuits() {
+        let client = reqwest::Client::new();
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ume-csl-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mods_dir = temp_dir.join("mods");
+        let cache_dir = temp_dir.join("cache");
+        fs::create_dir_all(&mods_dir).unwrap();
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let res_vanilla = ensure_custom_skin_loader_installed(
+            &client,
+            &temp_dir,
+            "1.20.1",
+            ModLoader::Vanilla,
+            &cache_dir,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_vanilla, None);
+
+        let csl_jar = mods_dir.join("CustomSkinLoader_ForgeV2-14.28.jar");
+        fs::write(&csl_jar, b"dummy").unwrap();
+        let res_existing = ensure_custom_skin_loader_installed(
+            &client,
+            &temp_dir,
+            "1.20.1",
+            ModLoader::Forge,
+            &cache_dir,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_existing, None);
+
+        fs::remove_file(&csl_jar).unwrap();
+        fs::write(
+            mods_dir.join("customskinloader-fabric-14.28.jar.disabled"),
+            b"dummy",
+        )
+        .unwrap();
+        let res_disabled = ensure_custom_skin_loader_installed(
+            &client,
+            &temp_dir,
+            "1.20.1",
+            ModLoader::Fabric,
+            &cache_dir,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_disabled, None);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_csl_loader_filtering_and_universal_cleanup() {
+        use super::modrinth::{cleanup_incompatible_csl_universal, filter_csl_versions_for_loader};
+        use crate::models::{ModrinthFile, ModrinthVersion};
+
+        let make_ver = |ver_num: &str, fname: &str| ModrinthVersion {
+            id: ver_num.to_string(),
+            project_id: "idMHQ4n2".to_string(),
+            name: ver_num.to_string(),
+            version_number: ver_num.to_string(),
+            game_versions: vec!["1.20.1".to_string()],
+            loaders: vec!["forge".to_string(), "fabric".to_string()],
+            version_type: "release".to_string(),
+            files: vec![ModrinthFile {
+                url: format!("https://example.com/{}", fname),
+                filename: fname.to_string(),
+                primary: true,
+                size: 100,
+                sha1: None,
+                sha512: None,
+            }],
+            date_published: "2026-01-01T00:00:00Z".to_string(),
+        };
+
+        let versions = vec![
+            make_ver("15.1-Universal", "CustomSkinLoader_Universal-15.1.jar"),
+            make_ver("14.28-ForgeV2", "CustomSkinLoader_ForgeV2-14.28.jar"),
+            make_ver("14.28-Fabric", "CustomSkinLoader_Fabric-14.28.jar"),
+        ];
+
+        let forge_filtered = filter_csl_versions_for_loader(versions.clone(), ModLoader::Forge);
+        assert_eq!(forge_filtered.len(), 1);
+        assert_eq!(
+            forge_filtered[0].files[0].filename,
+            "CustomSkinLoader_ForgeV2-14.28.jar"
+        );
+
+        let fabric_filtered = filter_csl_versions_for_loader(versions, ModLoader::Fabric);
+        assert_eq!(fabric_filtered.len(), 1);
+        assert_eq!(
+            fabric_filtered[0].files[0].filename,
+            "CustomSkinLoader_Fabric-14.28.jar"
+        );
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ume-csl-cleanup-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mods_dir = temp_dir.join("mods");
+        let core_dir = temp_dir.join("CustomSkinLoader").join("Core");
+        fs::create_dir_all(&mods_dir).unwrap();
+        fs::create_dir_all(&core_dir).unwrap();
+        let univ_jar = mods_dir.join("CustomSkinLoader_Universal-15.1.jar");
+        fs::write(&univ_jar, b"bad").unwrap();
+
+        assert!(cleanup_incompatible_csl_universal(&temp_dir, ModLoader::Forge));
+        assert!(!univ_jar.exists());
+        assert!(!core_dir.exists());
+
+        let disabled_univ = mods_dir.join("CustomSkinLoader_Universal-15.1.jar.disabled");
+        fs::write(&disabled_univ, b"disabled").unwrap();
+        assert!(!cleanup_incompatible_csl_universal(&temp_dir, ModLoader::Forge));
+        assert!(disabled_univ.exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[tokio::test]

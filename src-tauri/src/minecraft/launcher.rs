@@ -166,6 +166,85 @@ pub async fn launch_instance_impl(
         }
     }
 
+    // In-Game Skin Sync via CustomSkinLoader LocalSkin + direct online fallbacks (no localhost server!)
+    if settings.enable_multi_platform_skins && instance.loader != ModLoader::Vanilla {
+        let cache_dir = state.storage.cache_dir();
+        match crate::modpack::ensure_custom_skin_loader_installed(
+            &state.http_client,
+            &game_dir,
+            &instance.mc_version,
+            instance.loader,
+            &cache_dir,
+        )
+        .await
+        {
+            Ok(Some(filename)) => {
+                append_and_emit_log(
+                    &app,
+                    &state.instance_logs,
+                    instance_id,
+                    "INFO",
+                    format!("[Skins] Auto-installed CustomSkinLoader ({})", filename),
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                append_and_emit_log(
+                    &app,
+                    &state.instance_logs,
+                    instance_id,
+                    "WARN",
+                    format!(
+                        "[Skins] Could not auto-install CustomSkinLoader (continuing launch): {}",
+                        err
+                    ),
+                )
+                .await;
+            }
+        }
+
+        let csl_dir = game_dir.clone();
+        let acc_user = account.username.clone();
+        let acc_skin = account.skin_path.clone();
+        let acc_model = account.skin_model.clone();
+        let providers = settings.skin_providers.clone();
+        match tokio::task::spawn_blocking(move || {
+            crate::skins::write_custom_skin_loader_local_config(
+                &csl_dir,
+                &acc_user,
+                acc_skin.as_deref(),
+                acc_model.as_deref(),
+                &providers,
+            )
+        })
+        .await
+        {
+            Ok(Ok(_)) => {
+                append_and_emit_log(
+                    &app,
+                    &state.instance_logs,
+                    instance_id,
+                    "INFO",
+                    "[Skins] Synced CustomSkinLoader LocalSkin + online platform fallbacks"
+                        .to_string(),
+                )
+                .await;
+            }
+            Ok(Err(err)) => {
+                append_and_emit_log(
+                    &app,
+                    &state.instance_logs,
+                    instance_id,
+                    "WARN",
+                    format!("[Skins] Failed to write CustomSkinLoader.json: {}", err),
+                )
+                .await;
+            }
+            Err(_) => {}
+        }
+    }
+
     let versions_dir = state.storage.versions_dir();
     let libraries_dir = state.storage.libraries_dir();
     let assets_dir = state.storage.assets_dir();
@@ -1512,6 +1591,8 @@ mod tests {
             close_launcher_on_launch: false,
             concurrent_downloads: 8,
             active_account_id: None,
+            enable_multi_platform_skins: true,
+            skin_providers: crate::models::default_skin_providers(),
         };
         let mut inst = Instance {
             id: "i1".to_string(),

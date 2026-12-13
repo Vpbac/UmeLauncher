@@ -1,3 +1,4 @@
+pub mod discord_rpc;
 pub mod minecraft;
 pub mod models;
 pub mod modpack;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use tauri::State;
 use tokio::sync::Mutex;
 
+use crate::discord_rpc::DiscordRpcManager;
 use crate::models::{
     Account, CreateInstanceRequest, Instance, LauncherSettings, LogEntry, ResolvedSkin,
     UpdateInstanceRequest,
@@ -30,13 +32,24 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub running_processes: Arc<Mutex<HashMap<String, RunningProcess>>>,
     pub instance_logs: Arc<Mutex<HashMap<String, Vec<LogEntry>>>>,
+    pub discord_rpc: Arc<DiscordRpcManager>,
 }
 
 impl AppState {
     pub fn new() -> anyhow::Result<Self> {
         let storage = Arc::new(Storage::init()?);
+        let settings = storage.get_settings();
+        let discord_rpc = Arc::new(DiscordRpcManager::new(
+            settings.enable_discord_rpc,
+            settings.discord_client_id.clone(),
+        ));
+        let rpc_init = Arc::clone(&discord_rpc);
+        std::thread::spawn(move || {
+            rpc_init.set_idle();
+        });
+
         let http_client = reqwest::Client::builder()
-            .user_agent("UmeLauncher/0.1.0 (by VPBAC)")
+            .user_agent(format!("UmeLauncher/{} (by VPBAC)", env!("CARGO_PKG_VERSION")))
             .build()?;
 
         Ok(Self {
@@ -44,6 +57,7 @@ impl AppState {
             http_client,
             running_processes: Arc::new(Mutex::new(HashMap::new())),
             instance_logs: Arc::new(Mutex::new(HashMap::new())),
+            discord_rpc,
         })
     }
 }
@@ -189,10 +203,17 @@ fn save_settings(
     state: State<'_, AppState>,
     settings: LauncherSettings,
 ) -> Result<LauncherSettings, String> {
-    state
+    let saved = state
         .storage
         .save_settings(settings)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let rpc = Arc::clone(&state.discord_rpc);
+    let enabled = saved.enable_discord_rpc;
+    let client_id = saved.discord_client_id.clone();
+    std::thread::spawn(move || {
+        rpc.update_config(enabled, client_id);
+    });
+    Ok(saved)
 }
 
 #[tauri::command]

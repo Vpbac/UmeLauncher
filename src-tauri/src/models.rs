@@ -178,6 +178,10 @@ pub struct LauncherSettings {
     pub enable_multi_platform_skins: bool,
     #[serde(default = "default_skin_providers")]
     pub skin_providers: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enable_discord_rpc: bool,
+    #[serde(default)]
+    pub discord_client_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

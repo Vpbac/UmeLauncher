@@ -773,7 +773,18 @@ pub async fn launch_instance_impl(
         );
     }
 
-    // 11b. Optionally minimize the launcher while playing. This gives the game the WebView's
+    // 11b. Update Discord Rich Presence to Playing
+    {
+        let rpc_play = Arc::clone(&state.discord_rpc);
+        let inst_name_rpc = instance.name.clone();
+        let mc_ver_rpc = instance.mc_version.clone();
+        let loader_rpc = format!("{:?}", instance.loader);
+        std::thread::spawn(move || {
+            rpc_play.set_playing(inst_name_rpc, mc_ver_rpc, loader_rpc);
+        });
+    }
+
+    // 11c. Optionally minimize the launcher while playing. This gives the game the WebView's
     // CPU/GPU time and lets Windows trim the launcher's working set.
     if settings.close_launcher_on_launch {
         if let Some(window) = app.get_webview_window("main") {
@@ -842,6 +853,7 @@ pub async fn launch_instance_impl(
         let id_wait = inst_id_owned.clone();
         let game_dir_wait = game_dir.clone();
         let restore_window = settings.close_launcher_on_launch;
+        let rpc_exit = Arc::clone(&state.discord_rpc);
         tokio::spawn(async move {
             let status = child.wait().await;
             let (exit_code, success) = match status {
@@ -901,6 +913,11 @@ pub async fn launch_instance_impl(
                     reason,
                 },
             );
+
+            // Reset Discord Rich Presence back to In Launcher
+            std::thread::spawn(move || {
+                rpc_exit.set_idle();
+            });
 
             // Bring the launcher back if we auto-minimized it for the session.
             if restore_window {
@@ -1669,6 +1686,8 @@ mod tests {
             active_account_id: None,
             enable_multi_platform_skins: true,
             skin_providers: crate::models::default_skin_providers(),
+            enable_discord_rpc: false,
+            discord_client_id: None,
         };
         let mut inst = Instance {
             id: "i1".to_string(),

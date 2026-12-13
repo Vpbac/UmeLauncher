@@ -105,6 +105,8 @@ export interface LauncherSettings {
   activeAccountId: string | null;
   enableMultiPlatformSkins?: boolean;
   skinProviders?: string[];
+  enableDiscordRpc?: boolean;
+  discordClientId?: string | null;
 }
 
 export interface McVersionInfo {

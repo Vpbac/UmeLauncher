@@ -327,6 +327,54 @@ export function SettingsPage({
             ))}
           </div>
         </section>
+
+        {/* Discord Rich Presence */}
+        <section className="glass-card p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Discord Rich Presence</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Hiển thị trạng thái đang dùng <span className="text-emerald-400">UmeLauncher</span> + logo app trên hồ sơ Discord của bạn.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <span className="text-xs text-slate-400">
+                {draft.enableDiscordRpc !== false ? "On" : "Off"}
+              </span>
+              <input
+                type="checkbox"
+                checked={draft.enableDiscordRpc !== false}
+                onChange={(e) =>
+                  setDraft({ ...draft, enableDiscordRpc: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-hyper-border bg-hyper-panel text-emerald-500"
+              />
+            </label>
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-xs font-medium text-slate-300 block">
+              Discord Application ID (Client ID)
+            </label>
+            <input
+              type="text"
+              value={draft.discordClientId ?? ""}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  discordClientId: e.target.value.trim() || null,
+                })
+              }
+              placeholder="Ví dụ: 1234567890123456789 (tạo app tên UmeLauncher tại discord.com/developers)"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-hyper-panel border border-hyper-border text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500/60"
+            />
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Tạo 1 Application tên <strong className="text-slate-300">UmeLauncher</strong> tại{" "}
+              <span className="text-cyan-400">discord.com/developers/applications</span> rồi dán{" "}
+              <strong className="text-slate-300">Application ID</strong> vào đây — logo UmeLauncher sẽ tự động hiển thị trên Discord khi mở launcher và khi chơi game.
+            </p>
+          </div>
+        </section>
       </form>
     </div>
   );

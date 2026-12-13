@@ -150,6 +150,8 @@ impl Storage {
                 active_account_id: accounts.first().map(|a| a.id.clone()),
                 enable_multi_platform_skins: true,
                 skin_providers: default_skin_providers(),
+                enable_discord_rpc: true,
+                discord_client_id: None,
             }
         });
 

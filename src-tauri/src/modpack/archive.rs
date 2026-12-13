@@ -1149,7 +1149,8 @@ async fn import_modrinth_mrpack(
         game_dir: game_dir.to_string_lossy().to_string(),
         java_path: None,
         min_memory_mb: None,
-        max_memory_mb: Some(settings.default_max_memory_mb),
+        // Auto mode: the launch-time RAM Guard sizes heavy packs from installed mod count.
+        max_memory_mb: None,
         jvm_args: Vec::new(),
         gc_profile: settings.default_gc_profile,
         use_hypercraft_agent: settings.enable_hypercraft_agent,
@@ -1793,7 +1794,8 @@ async fn import_curseforge_zip(
         game_dir: game_dir.to_string_lossy().to_string(),
         java_path: None,
         min_memory_mb: None,
-        max_memory_mb: Some(settings.default_max_memory_mb),
+        // Auto mode: the launch-time RAM Guard sizes heavy packs from installed mod count.
+        max_memory_mb: None,
         jvm_args: Vec::new(),
         gc_profile: settings.default_gc_profile,
         use_hypercraft_agent: settings.enable_hypercraft_agent,

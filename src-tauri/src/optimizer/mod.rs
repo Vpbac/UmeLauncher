@@ -13,7 +13,9 @@ use crate::models::{
 use crate::AppState;
 
 pub use hardware::{
-    compute_recommended_memory_mb_with_available, compute_safe_max_xmx_mb,
+    commit_available_mb, compute_max_allowed_memory_mb, compute_recommended_memory_mb_with_available,
+    compute_safe_max_xmx_mb, compute_safe_max_xmx_mb_with_commit, top_memory_consumers_mb,
+    MemoryBudget,
 };
 pub use java::{
     detect_java_installations_sync, install_adoptium_java_impl, probe_java_binary,

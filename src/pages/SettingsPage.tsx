@@ -57,7 +57,7 @@ export function SettingsPage({
     );
   }
 
-  const maxSystemRam = Math.max(4096, Math.min(32768, systemSpecs?.totalMemoryMb ?? 16384));
+  const maxSystemRam = Math.max(1024, systemSpecs?.maxSafeMemoryMb ?? 8192);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -226,6 +226,8 @@ pub struct SystemSpecs {
     pub available_memory_mb: u64,
     pub recommended_mc_memory_mb: u32,
     pub recommended_gc_profile: GcProfile,
+    /// Hard ceiling for the per-instance `-Xmx` slider (never more than half of physical RAM).
+    pub max_safe_memory_mb: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

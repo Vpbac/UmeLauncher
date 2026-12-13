@@ -143,6 +143,7 @@ export interface SystemSpecs {
   availableMemoryMb: number;
   recommendedMcMemoryMb: number;
   recommendedGcProfile: GcProfile;
+  maxSafeMemoryMb: number;
 }
 
 export interface JavaInstallation {

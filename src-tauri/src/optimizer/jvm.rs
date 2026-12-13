@@ -71,9 +71,15 @@ pub fn build_jvm_flags_for_java(
         req.min_memory_mb.clamp(256, max_mb)
     };
 
-    // Drop -XX:+AlwaysPreTouch when Xms < Xmx or on heaps > 8 GB (hurts Windows commit charge)
-    let use_pretouch = min_mb == max_mb && max_mb <= 8192;
+    // Never pre-touch the heap: committing the full -Xmx up front is a common cause of
+    // Windows commit-limit exhaustion when a server or another game is running.
     let supports_g1_periodic_uncommit = java_major.map(|m| m >= 12).unwrap_or(true);
+    let soft_max_mb = ((max_mb as u64 * 9 / 10) as u32).max(512);
+    let ci_threads = req
+        .cpu_threads
+        .map(|threads| if threads <= 4 { 2 } else { 3 })
+        .unwrap_or(3)
+        .clamp(2, 3);
 
     let mut flags: Vec<String> = Vec::new();
     flags.push(format!("-Xms{}M", min_mb));
@@ -90,8 +96,8 @@ pub fn build_jvm_flags_for_java(
             };
             flags.push("-XX:+UnlockExperimentalVMOptions".to_string());
             flags.push("-XX:+UseG1GC".to_string());
-            if use_pretouch {
-                flags.push("-XX:+AlwaysPreTouch".to_string());
+            if supports_g1_periodic_uncommit {
+                flags.push(format!("-XX:SoftMaxHeapSize={}M", soft_max_mb));
             }
             flags.extend([
                 "-XX:G1NewSizePercent=20".to_string(),
@@ -107,7 +113,6 @@ pub fn build_jvm_flags_for_java(
                 flags.push("-XX:+G1PeriodicGCInvokesConcurrent".to_string());
             }
             flags.extend([
-                "-XX:ReservedCodeCacheSize=256m".to_string(),
                 "-Djava.net.preferIPv4Stack=true".to_string(),
                 "-Dfml.ignorePatchDiscrepancies=true".to_string(),
                 "-Dfml.ignoreInvalidMinecraftCertificates=true".to_string(),
@@ -120,16 +125,12 @@ pub fn build_jvm_flags_for_java(
         GcProfile::Shenandoah => {
             flags.push("-XX:+UnlockExperimentalVMOptions".to_string());
             flags.push("-XX:+UseShenandoahGC".to_string());
-            if use_pretouch {
-                flags.push("-XX:+AlwaysPreTouch".to_string());
-            }
             flags.extend([
                 "-XX:ShenandoahGCMode=iu".to_string(),
                 "-XX:ShenandoahGuaranteedGCInterval=1000000".to_string(),
                 "-XX:+ParallelRefProcEnabled".to_string(),
                 "-XX:+PerfDisableSharedMem".to_string(),
                 "-XX:+ExplicitGCInvokesConcurrent".to_string(),
-                "-XX:ReservedCodeCacheSize=256m".to_string(),
                 "-Djava.net.preferIPv4Stack=true".to_string(),
             ]);
             format!(
@@ -146,9 +147,6 @@ pub fn build_jvm_flags_for_java(
             if supports_generational {
                 flags.push("-XX:+ZGenerational".to_string());
             }
-            if use_pretouch {
-                flags.push("-XX:+AlwaysPreTouch".to_string());
-            }
             flags.push("-XX:-ZProactive".to_string());
             if supports_compact_headers {
                 flags.push("-XX:+UseCompactObjectHeaders".to_string());
@@ -157,7 +155,6 @@ pub fn build_jvm_flags_for_java(
                 "-XX:+ParallelRefProcEnabled".to_string(),
                 "-XX:+PerfDisableSharedMem".to_string(),
                 "-XX:+ExplicitGCInvokesConcurrent".to_string(),
-                "-XX:ReservedCodeCacheSize=256m".to_string(),
                 "-Djava.net.preferIPv4Stack=true".to_string(),
             ]);
             format!(
@@ -177,8 +174,8 @@ pub fn build_jvm_flags_for_java(
 
             flags.push("-XX:+UnlockExperimentalVMOptions".to_string());
             flags.push("-XX:+UseG1GC".to_string());
-            if use_pretouch {
-                flags.push("-XX:+AlwaysPreTouch".to_string());
+            if supports_g1_periodic_uncommit {
+                flags.push(format!("-XX:SoftMaxHeapSize={}M", soft_max_mb));
             }
             flags.extend([
                 "-XX:+ParallelRefProcEnabled".to_string(),
@@ -196,7 +193,6 @@ pub fn build_jvm_flags_for_java(
                 "-XX:SurvivorRatio=32".to_string(),
                 "-XX:+PerfDisableSharedMem".to_string(),
                 "-XX:MaxTenuringThreshold=1".to_string(),
-                "-XX:ReservedCodeCacheSize=256m".to_string(),
                 "-Dusing.aikars.flags=https://mcflags.emc.gs".to_string(),
                 "-Daikars.new.flags=true".to_string(),
                 "-Djava.net.preferIPv4Stack=true".to_string(),
@@ -207,7 +203,6 @@ pub fn build_jvm_flags_for_java(
             )
         }
         GcProfile::Custom => {
-            flags.push("-XX:ReservedCodeCacheSize=256m".to_string());
             flags.push("-Djava.net.preferIPv4Stack=true".to_string());
             format!(
                 "Custom JVM profile with {}MB-{}MB heap and user-supplied arguments.",
@@ -215,6 +210,18 @@ pub fn build_jvm_flags_for_java(
             )
         }
     };
+
+    // Predictable native-memory ceiling. Without these caps, modded packs let metaspace and
+    // direct buffers grow until Windows commit is exhausted (the "G1 virtual space" hs_err).
+    let direct_mb = if max_mb >= 8192 { 2048 } else { 1536 };
+    flags.extend([
+        format!("-XX:MaxDirectMemorySize={}m", direct_mb),
+        "-XX:MaxMetaspaceSize=1536m".to_string(),
+        "-XX:CompressedClassSpaceSize=512m".to_string(),
+        "-XX:ReservedCodeCacheSize=256m".to_string(),
+        format!("-XX:CICompilerCount={}", ci_threads),
+        "-Djdk.nio.maxCachedBufferSize=262144".to_string(),
+    ]);
 
     let mut agent_note = String::new();
     if req.use_hypercraft_agent {
@@ -328,14 +335,20 @@ mod tests {
         assert!(res.flags.contains(&"-XX:+G1PeriodicGCInvokesConcurrent".to_string()));
         assert!(res.flags.contains(&"-XX:ReservedCodeCacheSize=256m".to_string()));
 
-        // Verify commit-bloating C2 / diagnostic / thread / direct-mem flags are NOT present
+        // Native-memory ceilings keep the process inside Windows commit limits.
+        assert!(res.flags.contains(&"-XX:MaxDirectMemorySize=2048m".to_string()));
+        assert!(res.flags.contains(&"-XX:MaxMetaspaceSize=1536m".to_string()));
+        assert!(res.flags.contains(&"-XX:CompressedClassSpaceSize=512m".to_string()));
+        assert!(res.flags.contains(&"-XX:CICompilerCount=3".to_string()));
+        assert!(res.flags.contains(&"-XX:SoftMaxHeapSize=9216M".to_string()));
+
+        // Verify commit-bloating C2 / diagnostic / thread flags are NOT present
         assert!(!res.flags.contains(&"-XX:-DontCompileHugeMethods".to_string()));
         assert!(!res.flags.contains(&"-XX:MaxNodeLimit=240000".to_string()));
         assert!(!res.flags.contains(&"-XX:+UnlockDiagnosticVMOptions".to_string()));
         assert!(!res.flags.contains(&"-XX:+DisableExplicitGC".to_string()));
         assert!(!res.flags.contains(&"-XX:+AlwaysPreTouch".to_string()));
         assert!(!res.flags.iter().any(|f| f.starts_with("-XX:ParallelGCThreads=")));
-        assert!(!res.flags.iter().any(|f| f.starts_with("-XX:MaxDirectMemorySize=")));
 
         // Region size scales down cleanly for 4-8GB (16M) and <4GB (8M)
         let mut req_6g = req.clone();

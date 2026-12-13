@@ -240,7 +240,7 @@ fn open_instance_folder(state: State<'_, AppState>, instance_id: String) -> Resu
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app_state = AppState::new().expect("Failed to initialize HyperCraft Launcher state");
+    let app_state = AppState::new().expect("Failed to initialize UmeLauncher state");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

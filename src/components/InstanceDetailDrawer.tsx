@@ -81,8 +81,9 @@ export function InstanceDetailDrawer({
 
   // Settings form state
   const [editName, setEditName] = useState("");
-  const [minMem, setMinMem] = useState(1024);
+  const [minMem, setMinMem] = useState(512);
   const [maxMem, setMaxMem] = useState(4096);
+  const [autoMemory, setAutoMemory] = useState(true);
   const [gcProfile, setGcProfile] = useState<GcProfile>("g1LowLatency");
   const [javaPath, setJavaPath] = useState("");
   const [useAgent, setUseAgent] = useState(true);
@@ -100,8 +101,9 @@ export function InstanceDetailDrawer({
   useEffect(() => {
     if (!instance) return;
     setEditName(instance.name);
-    setMinMem(instance.minMemoryMb ?? 1024);
-    setMaxMem(instance.maxMemoryMb ?? 4096);
+    setAutoMemory(instance.maxMemoryMb === null);
+    setMinMem(instance.minMemoryMb ?? 512);
+    setMaxMem(instance.maxMemoryMb ?? systemSpecs?.recommendedMcMemoryMb ?? 4096);
     setGcProfile(instance.gcProfile);
     setJavaPath(instance.javaPath ?? "");
     setUseAgent(instance.useHypercraftAgent);
@@ -144,7 +146,12 @@ export function InstanceDetailDrawer({
   if (!instance) return null;
 
   const loaderMeta = getLoaderMeta(instance.loader);
-  const maxSystemRam = Math.max(4096, Math.min(32768, systemSpecs?.totalMemoryMb ?? 16384));
+  const maxSystemRam = Math.max(1024, systemSpecs?.maxSafeMemoryMb ?? 8192);
+  const recommendedMem = Math.min(
+    systemSpecs?.recommendedMcMemoryMb ?? 4096,
+    maxSystemRam
+  );
+  const effectiveMaxMem = autoMemory ? recommendedMem : Math.min(maxMem, maxSystemRam);
 
   const handleToggleMod = async (mod: InstalledMod) => {
     try {
@@ -197,8 +204,8 @@ export function InstanceDetailDrawer({
       const req: UpdateInstanceRequest = {
         id: instance.id,
         name: editName.trim() || instance.name,
-        minMemoryMb: Math.min(minMem, maxMem),
-        maxMemoryMb: maxMem,
+        minMemoryMb: autoMemory ? null : Math.min(minMem, effectiveMaxMem),
+        maxMemoryMb: autoMemory ? null : effectiveMaxMem,
         gcProfile,
         javaPath: javaPath.trim() ? javaPath.trim() : null,
         useHypercraftAgent: useAgent,
@@ -529,39 +536,76 @@ export function InstanceDetailDrawer({
 
               {/* RAM Sliders */}
               <div className="p-4 rounded-xl bg-hyper-panel/60 border border-hyper-border space-y-4">
-                <div className="space-y-2">
-                  <div className="flex justify-between text-xs">
-                    <span className="font-semibold text-slate-200">Minimum RAM (-Xms)</span>
-                    <span className="font-mono text-cyan-300 font-bold">{formatMb(minMem)}</span>
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-100">RAM Allocation</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Auto sizes -Xmx from installed mods and live free/commit RAM. Max safe on
+                      this PC: {formatMb(maxSystemRam)}.
+                    </div>
                   </div>
-                  <input
-                    type="range"
-                    min={512}
-                    max={maxMem}
-                    step={256}
-                    value={Math.min(minMem, maxMem)}
-                    onChange={(e) => setMinMem(Number(e.target.value))}
-                    className="w-full hc-slider"
-                  />
+                  <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-emerald-300 cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={autoMemory}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        setAutoMemory(enabled);
+                        if (enabled) return;
+                        const nextMax = Math.min(
+                          Math.max(effectiveMaxMem, 1024),
+                          maxSystemRam
+                        );
+                        setMaxMem(nextMax);
+                        if (minMem > nextMax) setMinMem(nextMax);
+                      }}
+                      className="w-4 h-4 rounded border-hyper-border bg-hyper-bg text-emerald-500"
+                    />
+                    Auto (recommended)
+                  </label>
                 </div>
-                <div className="space-y-2">
-                  <div className="flex justify-between text-xs">
-                    <span className="font-semibold text-slate-200">Maximum RAM (-Xmx)</span>
-                    <span className="font-mono text-emerald-400 font-bold">{formatMb(maxMem)}</span>
+                <div className={autoMemory ? "space-y-4 opacity-60" : "space-y-4"}>
+                  <div className="space-y-2">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-semibold text-slate-200">Minimum RAM (-Xms)</span>
+                      <span className="font-mono text-cyan-300 font-bold">
+                        {autoMemory ? "512 MB (lazy)" : formatMb(Math.min(minMem, effectiveMaxMem))}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={512}
+                      max={effectiveMaxMem}
+                      step={256}
+                      disabled={autoMemory}
+                      value={Math.min(minMem, effectiveMaxMem)}
+                      onChange={(e) => setMinMem(Number(e.target.value))}
+                      className="w-full hc-slider disabled:cursor-not-allowed"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={1024}
-                    max={maxSystemRam}
-                    step={512}
-                    value={maxMem}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setMaxMem(val);
-                      if (minMem > val) setMinMem(val);
-                    }}
-                    className="w-full hc-slider"
-                  />
+                  <div className="space-y-2">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-semibold text-slate-200">Maximum RAM (-Xmx)</span>
+                      <span className="font-mono text-emerald-400 font-bold">
+                        {formatMb(effectiveMaxMem)}
+                        {autoMemory ? " (auto)" : ""}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1024}
+                      max={maxSystemRam}
+                      step={512}
+                      disabled={autoMemory}
+                      value={effectiveMaxMem}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setMaxMem(val);
+                        if (minMem > val) setMinMem(val);
+                      }}
+                      className="w-full hc-slider disabled:cursor-not-allowed"
+                    />
+                  </div>
                 </div>
               </div>
 

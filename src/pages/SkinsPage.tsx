@@ -40,6 +40,19 @@ const PLATFORM_PILLS: { id: string; label: string }[] = [
   { id: "xyrios", label: "Xyrios" },
 ];
 
+const LOOKUP_EXAMPLES: { label: string; query: string; platform: string }[] = [
+  { label: "Notch · Mojang", query: "Notch", platform: "mojang" },
+  { label: "Nemu_chill · Ely.by", query: "Nemu_chill", platform: "elyby" },
+  { label: "Steve · LittleSkin", query: "Steve", platform: "littleskin" },
+  { label: "Notch · TLauncher", query: "Notch", platform: "tlauncher" },
+  { label: "Notch · Xyrios", query: "Notch", platform: "xyrios" },
+  {
+    label: "Ely.by URL · Ellen Joe",
+    query: "https://ely.by/skins/s3327603",
+    platform: "auto",
+  },
+];
+
 const SYNC_PROVIDERS: { id: string; label: string; desc: string }[] = [
   { id: "mojang", label: "Mojang", desc: "Official Minecraft player skins" },
   { id: "elyby", label: "Ely.by", desc: "Ely.by community skin database" },
@@ -60,6 +73,8 @@ function formatSourceBadge(source: string | null | undefined): string {
     case "xyrios":
     case "sklauncher":
       return "Xyrios";
+    case "url":
+      return "Direct PNG";
     case "local":
       return "Local PNG";
     default:
@@ -140,17 +155,15 @@ export function SkinsPage({
     };
   }, [account?.id, account?.skinPath]);
 
-  const handleFindSkin = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const runLookup = async (query: string, provider: string) => {
     if (!account) return;
-    const query = searchInput.trim() || account.username;
     setFinding(true);
     try {
-      const res = await api.resolvePlayerSkin(query, platform);
+      const res = await api.resolvePlayerSkin(query, provider);
       if (res.found && res.skinDataUrl) {
         setStageDataUrl(res.skinDataUrl);
         setStagedPath(res.savedPath);
-        setStagedSource(res.source ?? platform);
+        setStagedSource(res.source ?? provider);
         setStagedOverride(query);
         if (res.model === "slim" || res.model === "classic") {
           setModel(res.model);
@@ -161,8 +174,23 @@ export function SkinsPage({
           variant: "success",
         });
       } else {
+        const isAuto = provider === "auto";
+        const isUrl = /^https?:\/\//i.test(query);
+        const looksLikeTitle = !isUrl && /\s/.test(query);
+        const platformLabel = isAuto ? "all enabled databases" : formatSourceBadge(provider);
+        let description: string;
+        if (isUrl) {
+          description =
+            "Could not download a skin from that URL. Use an Ely.by skin page link (https://ely.by/skins/s...), a Xyrios link, or a direct .png link.";
+        } else if (looksLikeTitle) {
+          description = `"${query}" contains spaces, so it is a skin title, not a Minecraft username. Open that skin on Ely.by, copy the page URL (https://ely.by/skins/s...), then paste it here.`;
+        } else if (isAuto) {
+          description = `Checked ${platformLabel}. Offline account names are not registered on any database — that is normal, not a connection error. Your local PNG still works in-game. Try a sample player below to verify the databases.`;
+        } else {
+          description = `${platformLabel} responded normally but has no player named "${query}". These databases only list registered players.`;
+        }
         notify(`No skin found for "${query}"`, {
-          description: `Checked ${formatSourceBadge(platform)}. Try another platform or upload a PNG.`,
+          description,
           variant: "warning",
         });
       }
@@ -174,6 +202,13 @@ export function SkinsPage({
     } finally {
       setFinding(false);
     }
+  };
+
+  const handleFindSkin = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!account) return;
+    const query = searchInput.trim() || account.username;
+    await runLookup(query, platform);
   };
 
   const handleChoosePng = async () => {
@@ -461,11 +496,11 @@ export function SkinsPage({
                 <div className="space-y-5">
                   <div>
                     <h2 className="text-base font-bold text-slate-100">
-                      Find Skin by Username or Xyrios Link
+                      Find Skin by Username or URL
                     </h2>
                     <p className="text-xs text-slate-400 mt-1">
                       Look up any Minecraft player across Mojang, Ely.by, LittleSkin, TLauncher, or
-                      paste a Xyrios skin URL.
+                      paste an Ely.by skin page link, Xyrios link, or direct .png URL.
                     </p>
                   </div>
 
@@ -476,7 +511,7 @@ export function SkinsPage({
                         type="text"
                         value={searchInput}
                         onChange={(e) => setSearchInput(e.target.value)}
-                        placeholder="Enter Minecraft username or Xyrios URL..."
+                        placeholder="Username, Ely.by skin URL, Xyrios link, or .png URL..."
                         className="hc-input pl-9"
                       />
                     </div>
@@ -521,6 +556,41 @@ export function SkinsPage({
                         );
                       })}
                     </div>
+                  </div>
+
+                  {/* Live lookup examples: proves the databases are reachable */}
+                  <div className="rounded-xl border border-hyper-border bg-hyper-bg/40 p-3 space-y-2.5">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
+                      <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                      Test a database or an Ely.by skin link
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {LOOKUP_EXAMPLES.map((example) => (
+                        <button
+                          key={example.label}
+                          type="button"
+                          disabled={finding}
+                          onClick={() => {
+                            setSearchInput(example.query);
+                            setPlatform(example.platform);
+                            void runLookup(example.query, example.platform);
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-hyper-border bg-hyper-bg text-slate-400 hover:text-emerald-300 hover:border-emerald-500/50 disabled:opacity-50 transition-all"
+                        >
+                          {example.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-500">
+                      Databases only return skins for players registered there. Offline names like{" "}
+                      <span className="text-slate-300">{account?.username ?? "your account"}</span>{" "}
+                      are local-only — use{" "}
+                      <span className="text-slate-300">Upload PNG</span> to set your own skin. Skin
+                      titles with spaces (e.g. &quot;Shirakami Fubuki&quot;) are not usernames: open
+                      the skin on Ely.by, copy its page link (
+                      <span className="text-slate-300">https://ely.by/skins/s...</span>), then paste
+                      it into the search box above.
+                    </p>
                   </div>
                 </div>
               )}
@@ -585,7 +655,7 @@ export function SkinsPage({
                       </div>
                       <div className="text-xs text-slate-400 mt-0.5">
                         Auto-installs CustomSkinLoader for modded instances &amp; syncs your local
-                        skin before launch.
+                        skin before launch. Applies from the next game launch.
                       </div>
                     </div>
                     <input
@@ -596,6 +666,29 @@ export function SkinsPage({
                       className="w-4 h-4 rounded border-hyper-border bg-hyper-panel text-emerald-500 shrink-0"
                     />
                   </label>
+
+                  <div className="p-3.5 rounded-xl bg-cyan-500/5 border border-cyan-500/25 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-cyan-300">
+                      How multi-platform skins work
+                    </div>
+                    <ul className="text-[11px] text-slate-400 space-y-1 list-disc pl-4">
+                      <li>
+                        Your applied skin is written to{" "}
+                        <code className="text-emerald-300 font-mono">LocalSkin</code> and loaded
+                        directly from disk in-game.
+                      </li>
+                      <li>
+                        Other players are resolved from Mojang, Ely.by, LittleSkin and TLauncher.
+                        Xyrios/SKLauncher profiles can be looked up by username or skin URL in the
+                        <span className="text-slate-200"> By Username</span> tab.
+                      </li>
+                      <li>
+                        A local PNG is never shared between launchers. For players on other
+                        launchers to see your skin, publish it on Ely.by or LittleSkin and use the
+                        same username.
+                      </li>
+                    </ul>
+                  </div>
 
                   <div className="space-y-2.5">
                     <div className="text-xs font-semibold text-slate-300">

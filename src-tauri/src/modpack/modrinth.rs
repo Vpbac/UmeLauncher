@@ -454,6 +454,45 @@ pub async fn install_modrinth_mod(
     download_mod_version_to_dir(http_client, &mods_dir, &cache_dir, &version).await
 }
 
+/// Collects lowercased filenames of all active `.jar` files in `mods_dir`.
+pub fn collect_existing_mod_filenames(mods_dir: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(mods_dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_file() {
+                return None;
+            }
+            let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+            if name.ends_with(".jar") {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Returns `true` if `existing_lower` already contains a mod from the same family/fork as `slug`.
+pub fn is_fps_mod_family_present(slug: &str, existing_lower: &[String]) -> bool {
+    let patterns: &[&str] = match slug {
+        "sodium" | "embeddium" => &["sodium", "embeddium", "emberbium", "rubidium", "xenon"],
+        "modernfix" => &["modernfix"],
+        "entityculling" => &["entityculling", "brute-force-culling", "brute_force_culling"],
+        "ferrite-core" => &["ferritecore", "ferrite-core"],
+        "lithium" => &["lithium", "canary", "radium"],
+        "immediatelyfast" => &["immediatelyfast"],
+        other => return existing_lower.iter().any(|f| f.contains(other)),
+    };
+
+    existing_lower
+        .iter()
+        .any(|fname| patterns.iter().any(|pat| fname.contains(pat)))
+}
+
 /// 1-click FPS Boost Pack installer!
 pub async fn install_fps_mod_pack(
     storage: &Storage,
@@ -498,57 +537,75 @@ pub async fn install_fps_mod_pack(
 
     let mods_dir = PathBuf::from(&instance.game_dir).join("mods");
     let cache_dir = storage.cache_dir();
+    let existing_lower = collect_existing_mod_filenames(&mods_dir);
     let mut installed: Vec<InstalledMod> = Vec::new();
+    let mut attempted_any = false;
 
-    // 1. Install the first compatible rendering engine mod (avoiding Sodium + Embeddium conflict)
-    for slug in primary_renderer_slugs {
-        if let Ok(versions) = get_modrinth_versions(
-            http_client,
-            slug,
-            Some(&instance.mc_version),
-            Some(instance.loader),
-        )
-        .await
-        {
-            if let Some(best) = pick_best_version(versions) {
-                if let Ok(mod_info) =
-                    download_mod_version_to_dir(http_client, &mods_dir, &cache_dir, &best).await
-                {
-                    installed.push(mod_info);
-                    break;
+    // 1. Install the first compatible rendering engine mod (skip if any renderer fork is already present)
+    let renderer_already_present = primary_renderer_slugs
+        .iter()
+        .any(|slug| is_fps_mod_family_present(slug, &existing_lower));
+
+    if !renderer_already_present {
+        attempted_any = true;
+        for slug in primary_renderer_slugs {
+            if let Ok(versions) = get_modrinth_versions(
+                http_client,
+                slug,
+                Some(&instance.mc_version),
+                Some(instance.loader),
+            )
+            .await
+            {
+                if let Some(best) = pick_best_version(versions) {
+                    if let Ok(mod_info) =
+                        download_mod_version_to_dir(http_client, &mods_dir, &cache_dir, &best)
+                            .await
+                    {
+                        installed.push(mod_info);
+                        break;
+                    }
                 }
             }
         }
     }
 
-    // 2. Install remaining FPS optimization mods in parallel
-    let owned_slugs: Vec<String> = extra_slugs.iter().map(|s| (*s).to_string()).collect();
-    let extra_installed: Vec<InstalledMod> = stream::iter(owned_slugs)
-        .map(|slug| {
-            let client = http_client.clone();
-            let mc_ver = instance.mc_version.clone();
-            let loader = instance.loader;
-            let md = mods_dir.clone();
-            let cd = cache_dir.clone();
-            async move {
-                let versions =
-                    get_modrinth_versions(&client, &slug, Some(&mc_ver), Some(loader))
+    // 2. Install remaining FPS optimization mods in parallel (skipping families already present)
+    let owned_slugs: Vec<String> = extra_slugs
+        .iter()
+        .filter(|slug| !is_fps_mod_family_present(slug, &existing_lower))
+        .map(|s| (*s).to_string())
+        .collect();
+
+    if !owned_slugs.is_empty() {
+        attempted_any = true;
+        let extra_installed: Vec<InstalledMod> = stream::iter(owned_slugs)
+            .map(|slug| {
+                let client = http_client.clone();
+                let mc_ver = instance.mc_version.clone();
+                let loader = instance.loader;
+                let md = mods_dir.clone();
+                let cd = cache_dir.clone();
+                async move {
+                    let versions =
+                        get_modrinth_versions(&client, &slug, Some(&mc_ver), Some(loader))
+                            .await
+                            .ok()?;
+                    let best = pick_best_version(versions)?;
+                    download_mod_version_to_dir(&client, &md, &cd, &best)
                         .await
-                        .ok()?;
-                let best = pick_best_version(versions)?;
-                download_mod_version_to_dir(&client, &md, &cd, &best)
-                    .await
-                    .ok()
-            }
-        })
-        .buffer_unordered(8)
-        .filter_map(|opt| async move { opt })
-        .collect()
-        .await;
+                        .ok()
+                }
+            })
+            .buffer_unordered(8)
+            .filter_map(|opt| async move { opt })
+            .collect()
+            .await;
 
-    installed.extend(extra_installed);
+        installed.extend(extra_installed);
+    }
 
-    if installed.is_empty() {
+    if installed.is_empty() && attempted_any {
         bail!(
             "No compatible FPS Boost mods were found on Modrinth for Minecraft {} ({:?})",
             instance.mc_version,
@@ -714,6 +771,40 @@ pub fn has_custom_skin_loader_in_mods(game_dir: &std::path::Path) -> bool {
     false
 }
 
+/// Re-enables a `.jar.disabled` CustomSkinLoader JAR when the launcher's in-game skin
+/// sync is active. Returns the enabled file name when a rename actually happened.
+pub fn ensure_custom_skin_loader_enabled(game_dir: &std::path::Path) -> Option<String> {
+    let mods_dir = game_dir.join("mods");
+    let entries = fs::read_dir(&mods_dir).ok()?;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower = fname.to_ascii_lowercase();
+        if !lower.contains("customskinloader") || !lower.ends_with(".jar.disabled") {
+            continue;
+        }
+
+        let enabled_name = &fname[..fname.len() - ".disabled".len()];
+        let enabled_path = mods_dir.join(enabled_name);
+        if enabled_path.exists() {
+            // Another enabled CSL jar is already present; leave it alone.
+            continue;
+        }
+
+        if fs::rename(&path, &enabled_path).is_ok() {
+            return Some(enabled_name.to_string());
+        }
+    }
+
+    None
+}
+
 /// Ensures CustomSkinLoader (`idMHQ4n2` on Modrinth) is installed in `<game_dir>/mods/`
 /// for modded instances. Returns `Ok(None)` for Vanilla or if already installed/disabled,
 /// or `Ok(Some(filename))` when newly installed.
@@ -777,11 +868,10 @@ pub async fn ensure_custom_skin_loader_installed(
             .cloned()
             .collect();
 
-        versions = if !same_minor.is_empty() {
-            same_minor
-        } else {
-            all_for_loader
-        };
+        if same_minor.is_empty() {
+            return Ok(None);
+        }
+        versions = same_minor;
     }
 
     let Some(best) = pick_best_version(versions) else {

@@ -3,7 +3,7 @@ pub mod modrinth;
 pub mod mods;
 
 pub use archive::repair_instance_assets;
-pub use modrinth::ensure_custom_skin_loader_installed;
+pub use modrinth::{ensure_custom_skin_loader_enabled, ensure_custom_skin_loader_installed};
 
 use std::path::PathBuf;
 
@@ -698,6 +698,39 @@ displayName="Embeddium"
     }
 
     #[test]
+    fn test_ensure_custom_skin_loader_reenables_disabled_jar() {
+        use super::modrinth::ensure_custom_skin_loader_enabled;
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ume-csl-enable-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mods_dir = temp_dir.join("mods");
+        fs::create_dir_all(&mods_dir).unwrap();
+
+        let disabled = mods_dir.join("CustomSkinLoader_ForgeV2-14.28.jar.disabled");
+        fs::write(&disabled, b"dummy").unwrap();
+
+        // Unrelated disabled mods must be left alone
+        let other = mods_dir.join("some-optimization-mod.jar.disabled");
+        fs::write(&other, b"dummy").unwrap();
+
+        let enabled = ensure_custom_skin_loader_enabled(&temp_dir);
+        assert_eq!(
+            enabled.as_deref(),
+            Some("CustomSkinLoader_ForgeV2-14.28.jar")
+        );
+        assert!(!disabled.exists());
+        assert!(mods_dir.join("CustomSkinLoader_ForgeV2-14.28.jar").is_file());
+        assert!(other.exists());
+
+        // Idempotent: nothing left to rename
+        assert_eq!(ensure_custom_skin_loader_enabled(&temp_dir), None);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
     fn test_csl_loader_filtering_and_universal_cleanup() {
         use super::modrinth::{cleanup_incompatible_csl_universal, filter_csl_versions_for_loader};
         use crate::models::{ModrinthFile, ModrinthVersion};
@@ -760,6 +793,48 @@ displayName="Embeddium"
         fs::write(&disabled_univ, b"disabled").unwrap();
         assert!(!cleanup_incompatible_csl_universal(&temp_dir, ModLoader::Forge));
         assert!(disabled_univ.exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_fps_mod_pack_skips_existing_families_and_forks() {
+        use super::modrinth::{collect_existing_mod_filenames, is_fps_mod_family_present};
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "ume-fps-dedup-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        // Plant existing forks & duplicates (matching Linggango-style modpacks)
+        fs::write(temp_dir.join("emberbium-0.3.31+mc1.20.1.jar"), b"x").unwrap();
+        fs::write(temp_dir.join("Brute-Force-Culling-Revived-1.0.2.jar"), b"x").unwrap();
+        fs::write(temp_dir.join("modernfix-forge-5.19.4+mc1.20.1.jar"), b"x").unwrap();
+        // Disabled mod should NOT block installing ferrite-core
+        fs::write(temp_dir.join("ferritecore-6.0.1.jar.disabled"), b"x").unwrap();
+
+        let existing = collect_existing_mod_filenames(&temp_dir);
+        assert!(is_fps_mod_family_present("sodium", &existing));
+        assert!(is_fps_mod_family_present("embeddium", &existing));
+        assert!(is_fps_mod_family_present("entityculling", &existing));
+        assert!(is_fps_mod_family_present("modernfix", &existing));
+
+        assert!(!is_fps_mod_family_present("ferrite-core", &existing));
+        assert!(!is_fps_mod_family_present("lithium", &existing));
+        assert!(!is_fps_mod_family_present("immediatelyfast", &existing));
+
+        // Test remaining fork aliases
+        let extra = vec![
+            "ferritecore-6.0.1-forge.jar".to_string(),
+            "radium-mc1.20.1-0.12.4.jar".to_string(),
+            "immediatelyfast-forge-1.2.21.jar".to_string(),
+            "rubidium-0.7.1.jar".to_string(),
+        ];
+        assert!(is_fps_mod_family_present("ferrite-core", &extra));
+        assert!(is_fps_mod_family_present("lithium", &extra));
+        assert!(is_fps_mod_family_present("immediatelyfast", &extra));
+        assert!(is_fps_mod_family_present("embeddium", &extra));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

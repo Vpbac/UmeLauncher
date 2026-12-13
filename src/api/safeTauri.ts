@@ -424,6 +424,7 @@ export const api = {
       availableMemoryMb: 21504,
       recommendedMcMemoryMb: 8192,
       recommendedGcProfile: "zgc",
+      maxSafeMemoryMb: 10240,
     };
   },
 

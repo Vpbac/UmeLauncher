@@ -78,8 +78,9 @@ pub fn copy_skin_to_account_storage(
     Ok(dest.to_string_lossy().to_string())
 }
 
-/// Resolves a player's skin by username or direct Xyrios/PNG URL across Mojang, Ely.by,
-/// LittleSkin, TLauncher, and Xyrios, saving the validated PNG to `<cache_dir>/skins/<sha256>.png`.
+/// Resolves a player's skin by username or direct URL (Xyrios profile, Ely.by skin page, or PNG)
+/// across Mojang, Ely.by, LittleSkin, TLauncher, and Xyrios, saving the validated PNG to
+/// `<cache_dir>/skins/<sha256>.png`.
 pub async fn resolve_player_skin_impl(
     client: &reqwest::Client,
     cache_dir: &Path,
@@ -114,7 +115,7 @@ pub async fn resolve_player_skin_impl(
         return Ok(ResolvedSkin {
             username: trimmed.to_string(),
             found: false,
-            source: Some("xyrios".to_string()),
+            source: None,
             model: "classic".to_string(),
             skin_data_url: None,
             saved_path: None,
@@ -215,8 +216,53 @@ pub fn write_custom_skin_loader_local_config(
         _ => "auto",
     };
 
-    let config = build_custom_skin_loader_local_config(csl_model, providers);
+    let mut config = build_custom_skin_loader_local_config(csl_model, providers);
     let config_path = csl_dir.join("CustomSkinLoader.json");
+
+    // Preserve user-customized top-level settings and custom loadlist entries if CustomSkinLoader.json already exists
+    if config_path.is_file() {
+        if let Ok(existing_str) = fs::read_to_string(&config_path) {
+            if let Ok(serde_json::Value::Object(mut existing_obj)) =
+                serde_json::from_str::<serde_json::Value>(&existing_str)
+            {
+                let managed_names = [
+                    "localskin",
+                    "mojang",
+                    "elyby",
+                    "littleskin",
+                    "tlauncher",
+                    "xyrios",
+                    "sklauncher",
+                    "hypercrafthub",
+                ];
+                let mut merged_loadlist = config
+                    .get("loadlist")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+
+                if let Some(existing_list) = existing_obj
+                    .get("loadlist")
+                    .and_then(|v| v.as_array())
+                {
+                    for entry in existing_list {
+                        let name_lower = entry
+                            .get("name")
+                            .and_then(|n| n.as_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if !managed_names.contains(&name_lower.as_str()) {
+                            merged_loadlist.push(entry.clone());
+                        }
+                    }
+                }
+
+                existing_obj.insert("loadlist".to_string(), serde_json::Value::Array(merged_loadlist));
+                config = serde_json::Value::Object(existing_obj);
+            }
+        }
+    }
+
     fs::write(&config_path, serde_json::to_string_pretty(&config)?)?;
     Ok(config_path)
 }
@@ -258,8 +304,8 @@ pub fn build_custom_skin_loader_local_config(
             })),
             "tlauncher" => loadlist.push(json!({
                 "name": "TLauncher",
-                "type": "CustomSkinAPI",
-                "root": "http://auth.tlauncher.org/skin/profile/texture/login/"
+                "type": "ElyByAPI",
+                "root": "https://auth.tlauncher.org/skin/profile/texture/login/"
             })),
             _ => {}
         }
@@ -320,6 +366,14 @@ async fn fetch_direct_url(
 ) -> Option<(Vec<u8>, String, String)> {
     let is_xyrios = raw_url.to_lowercase().contains("xyrios.com");
 
+    // Ely.by skin catalog page, e.g. https://ely.by/skins/s2646900
+    // The page embeds `alight.service.skin = { ..., "skin_url": ..., "is_slim": ... }`.
+    if is_elyby_skin_page_url(raw_url) {
+        if let Some((bytes, model)) = fetch_elyby_skin_page(client, raw_url).await {
+            return Some((bytes, model, "elyby".to_string()));
+        }
+    }
+
     if let Some(skin_id) = extract_xyrios_skin_id_from_url(raw_url) {
         let png_url = format!("https://cdn.xyrios.com/skins/{}.png", skin_id);
         let bytes = download_png(client, &png_url).await?;
@@ -334,6 +388,90 @@ async fn fetch_direct_url(
         let bytes = download_png(client, raw_url).await?;
         let source = if is_xyrios { "xyrios" } else { "url" };
         return Some((bytes, "classic".to_string(), source.to_string()));
+    }
+
+    None
+}
+
+fn is_elyby_skin_page_url(raw_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw_url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let Some(rest) = url.path().strip_prefix("/skins/s") else {
+        return false;
+    };
+    (host == "ely.by" || host == "www.ely.by")
+        && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+}
+
+async fn fetch_elyby_skin_page(
+    client: &reqwest::Client,
+    page_url: &str,
+) -> Option<(Vec<u8>, String)> {
+    let resp = client
+        .get(page_url)
+        .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let html = resp.text().await.ok()?;
+    let (skin_url, model) = parse_elyby_skin_page_html(&html)?;
+    let bytes = download_png(client, &skin_url).await?;
+    Some((bytes, model))
+}
+
+fn parse_elyby_skin_page_html(html: &str) -> Option<(String, String)> {
+    let marker = "alight.service.skin = ";
+    let rest = &html[html.find(marker)? + marker.len()..];
+    let json_str = extract_json_object(rest)?;
+    let page: ElyBySkinPage = serde_json::from_str(json_str).ok()?;
+
+    // Only trust texture URLs hosted by Ely.by itself.
+    let url = reqwest::Url::parse(&page.skin_url).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "ely.by" || !url.path().starts_with("/storage/skins/") {
+        return None;
+    }
+
+    let model = if page.is_slim { "slim" } else { "classic" };
+    Some((page.skin_url, model.to_string()))
+}
+
+/// Returns the first complete JSON object in `input`, respecting quoted strings.
+fn extract_json_object(input: &str) -> Option<&str> {
+    let start = input.find('{')?;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (offset, ch) in input[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&input[start..start + offset + 1]);
+                }
+            }
+            _ => {}
+        }
     }
 
     None
@@ -504,6 +642,13 @@ async fn fetch_xyrios(
 #[derive(Debug, Deserialize)]
 struct MojangNameProfile {
     id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ElyBySkinPage {
+    skin_url: String,
+    #[serde(default)]
+    is_slim: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -717,6 +862,88 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    #[tokio::test]
+    #[ignore]
+    async fn live_resolve_provider_diagnostics() {
+        let client = reqwest::Client::builder()
+            .user_agent(BROWSER_USER_AGENT)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let cache = std::env::temp_dir().join("ume-live-skin-diag");
+        let _ = fs::create_dir_all(&cache);
+
+        for user in ["Notch", "FBK72", "Nemu_chill", "Steve"] {
+            for provider in ["mojang", "elyby", "littleskin", "tlauncher", "xyrios"] {
+                match resolve_player_skin_impl(&client, &cache, user, Some(provider), &[]).await {
+                    Ok(r) => println!(
+                        "{user} / {provider}: found={} source={:?} model={} path={:?}",
+                        r.found, r.source, r.model, r.saved_path
+                    ),
+                    Err(e) => println!("{user} / {provider}: ERROR {e:#}"),
+                }
+            }
+        }
+
+        for url in [
+            "https://ely.by/skins/s2646900",
+            "https://ely.by/skins/s3327603",
+        ] {
+            match resolve_player_skin_impl(&client, &cache, url, None, &[]).await {
+                Ok(r) => println!(
+                    "{url}: found={} source={:?} model={} path={:?}",
+                    r.found, r.source, r.model, r.saved_path
+                ),
+                Err(e) => println!("{url}: ERROR {e:#}"),
+            }
+        }
+
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn test_parse_elyby_skin_page_html() {
+        let html = r#"<script al-stop>
+        alight.service.comments = {"paging":{"limit":40,"offset":0,"totalCount":0,"prev":null,"next":null},"data":[]};
+        alight.service.skin = {"id":3327603,"skin_url":"https:\/\/ely.by\/storage\/skins\/534780c219164cb9be6607044ce1f3ff.png","name":"Shirakami Fubuki","description":"","is_1_8":true,"is_slim":true,"count_views_total":1155};
+        alight.service.skin.storers = [{"id":1,"nickname":"x"}];
+        </script>"#;
+
+        let (url, model) = parse_elyby_skin_page_html(html).unwrap();
+        assert_eq!(
+            url,
+            "https://ely.by/storage/skins/534780c219164cb9be6607044ce1f3ff.png"
+        );
+        assert_eq!(model, "slim");
+
+        let classic = r#"alight.service.skin = {"skin_url":"https:\/\/ely.by\/storage\/skins\/abc123.png","is_slim":false};"#;
+        let (url, model) = parse_elyby_skin_page_html(classic).unwrap();
+        assert_eq!(url, "https://ely.by/storage/skins/abc123.png");
+        assert_eq!(model, "classic");
+
+        // Texture URLs from other hosts are rejected.
+        let bad = r#"alight.service.skin = {"skin_url":"https:\/\/evil.example\/skins\/abc.png","is_slim":false};"#;
+        assert!(parse_elyby_skin_page_html(bad).is_none());
+    }
+
+    #[test]
+    fn test_is_elyby_skin_page_url() {
+        assert!(is_elyby_skin_page_url("https://ely.by/skins/s2646900"));
+        assert!(is_elyby_skin_page_url(
+            "https://www.ely.by/skins/s3327603?foo=bar"
+        ));
+        assert!(!is_elyby_skin_page_url("https://ely.by/skins"));
+        assert!(!is_elyby_skin_page_url(
+            "https://ely.by/skins?tags[]=Hololive"
+        ));
+        assert!(!is_elyby_skin_page_url(
+            "https://example.com/skins/s2646900"
+        ));
+        assert!(!is_elyby_skin_page_url(
+            "https://ely.by/storage/skins/abc.png"
+        ));
+    }
+
     #[test]
     fn test_write_custom_skin_loader_local_config() {
         let tmp = std::env::temp_dir().join(format!("ume-csl-local-{}", uuid::Uuid::new_v4()));
@@ -732,7 +959,12 @@ mod tests {
             "VPBAC",
             Some(src_png.to_str().unwrap()),
             Some("slim"),
-            &["mojang".to_string(), "elyby".to_string(), "littleskin".to_string()],
+            &[
+                "mojang".to_string(),
+                "elyby".to_string(),
+                "littleskin".to_string(),
+                "tlauncher".to_string(),
+            ],
         )
         .unwrap();
 
@@ -751,6 +983,12 @@ mod tests {
         assert_eq!(list[1]["name"], "Mojang");
         assert_eq!(list[2]["name"], "ElyBy");
         assert_eq!(list[3]["name"], "LittleSkin");
+        assert_eq!(list[4]["name"], "TLauncher");
+        assert_eq!(list[4]["type"], "ElyByAPI");
+        assert_eq!(
+            list[4]["root"],
+            "https://auth.tlauncher.org/skin/profile/texture/login/"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

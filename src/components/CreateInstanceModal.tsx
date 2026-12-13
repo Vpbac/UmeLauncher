@@ -42,6 +42,7 @@ export function CreateInstanceModal({
   const [maxMemoryMb, setMaxMemoryMb] = useState<number>(
     settings?.defaultMaxMemoryMb ?? systemSpecs?.recommendedMcMemoryMb ?? 4096
   );
+  const [autoMemory, setAutoMemory] = useState(true);
   const [gcProfile, setGcProfile] = useState<GcProfile>(
     settings?.defaultGcProfile ?? systemSpecs?.recommendedGcProfile ?? "g1LowLatency"
   );
@@ -52,6 +53,7 @@ export function CreateInstanceModal({
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setAutoMemory(true);
     setMaxMemoryMb(settings?.defaultMaxMemoryMb ?? systemSpecs?.recommendedMcMemoryMb ?? 4096);
     setGcProfile(settings?.defaultGcProfile ?? systemSpecs?.recommendedGcProfile ?? "g1LowLatency");
     setUseAgent(settings?.enableHypercraftAgent ?? true);
@@ -114,7 +116,12 @@ export function CreateInstanceModal({
 
   if (!open) return null;
 
-  const maxSystemRam = Math.max(4096, Math.min(32768, systemSpecs?.totalMemoryMb ?? 16384));
+  const maxSystemRam = Math.max(1024, systemSpecs?.maxSafeMemoryMb ?? 8192);
+  const recommendedMem = Math.min(
+    systemSpecs?.recommendedMcMemoryMb ?? 4096,
+    maxSystemRam
+  );
+  const effectiveMaxMem = autoMemory ? recommendedMem : Math.min(maxMemoryMb, maxSystemRam);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,7 +134,7 @@ export function CreateInstanceModal({
         mcVersion,
         loader,
         loaderVersion: loader === "vanilla" ? null : loaderVersion || null,
-        maxMemoryMb,
+        maxMemoryMb: autoMemory ? null : effectiveMaxMem,
         gcProfile,
         useHypercraftAgent: useAgent,
       });
@@ -282,15 +289,36 @@ export function CreateInstanceModal({
             </div>
           </div>
 
-          {/* RAM Allocation Slider */}
+          {/* RAM Allocation */}
           <div className="p-4 rounded-xl bg-hyper-bg/70 border border-hyper-border space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
                 <Cpu className="w-4 h-4 text-cyan-400" />
-                Max RAM Allocation
+                RAM Allocation
               </div>
+              <label className="inline-flex items-center gap-2 text-[11px] font-semibold text-emerald-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoMemory}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setAutoMemory(enabled);
+                    if (!enabled) {
+                      setMaxMemoryMb((prev) =>
+                        Math.min(Math.max(prev, 1024), maxSystemRam)
+                      );
+                    }
+                  }}
+                  className="w-4 h-4 rounded border-hyper-border bg-hyper-bg text-emerald-500"
+                />
+                Auto (recommended)
+              </label>
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span>Max RAM Allocation (-Xmx)</span>
               <span className="font-mono text-sm font-bold text-emerald-400">
-                {formatMb(maxMemoryMb)}
+                {formatMb(effectiveMaxMem)}
+                {autoMemory ? " (auto)" : ""}
               </span>
             </div>
             <input
@@ -298,13 +326,14 @@ export function CreateInstanceModal({
               min={1024}
               max={maxSystemRam}
               step={512}
-              value={maxMemoryMb}
+              value={effectiveMaxMem}
+              disabled={autoMemory}
               onChange={(e) => setMaxMemoryMb(Number(e.target.value))}
-              className="w-full hc-slider"
+              className="w-full hc-slider disabled:cursor-not-allowed disabled:opacity-60"
             />
             <div className="flex justify-between text-[11px] text-slate-500 font-mono">
               <span>1 GB</span>
-              <span>Recommended: {formatMb(systemSpecs?.recommendedMcMemoryMb ?? 4096)}</span>
+              <span>Recommended: {formatMb(recommendedMem)}</span>
               <span>{formatMb(maxSystemRam)}</span>
             </div>
           </div>

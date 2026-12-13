@@ -104,10 +104,12 @@ export function OptimizerPage({
 
   useEffect(() => {
     let cancelled = false;
+    const safeMax = Math.max(1024, systemSpecs?.maxSafeMemoryMb ?? 8192);
+    const effectiveMax = Math.min(maxMem, safeMax);
     api
       .generateJvmFlags({
-        minMemoryMb: Math.min(minMem, maxMem),
-        maxMemoryMb: maxMem,
+        minMemoryMb: Math.min(minMem, effectiveMax),
+        maxMemoryMb: effectiveMax,
         gcProfile,
         cpuThreads: systemSpecs?.cpuThreads ?? null,
         useHypercraftAgent: useAgent,
@@ -121,7 +123,7 @@ export function OptimizerPage({
     return () => {
       cancelled = true;
     };
-  }, [minMem, maxMem, gcProfile, useAgent, systemSpecs?.cpuThreads]);
+  }, [minMem, maxMem, gcProfile, useAgent, systemSpecs?.cpuThreads, systemSpecs?.maxSafeMemoryMb]);
 
   useEffect(() => {
     let cancelled = false;
@@ -196,7 +198,7 @@ export function OptimizerPage({
     }
   };
 
-  const maxSystemRam = Math.max(4096, Math.min(32768, systemSpecs?.totalMemoryMb ?? 16384));
+  const maxSystemRam = Math.max(1024, systemSpecs?.maxSafeMemoryMb ?? 8192);
 
   return (
     <div className="h-full flex flex-col overflow-hidden">

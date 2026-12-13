@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
@@ -24,9 +24,10 @@ use crate::models::{
     Account, Instance, JvmFlagsRequest, LaunchResult, LauncherSettings, LogEntry, ModLoader,
 };
 use crate::optimizer::{
-    build_jvm_flags_for_java, compute_safe_max_xmx_mb, detect_java_installations_sync,
-    elevate_process_priority, install_adoptium_java_impl, optimize_system_prelaunch_sync,
-    probe_java_binary, recommended_java_major_for_mc, register_windows_high_perf_gpu,
+    build_jvm_flags_for_java, detect_java_installations_sync, elevate_process_priority,
+    install_adoptium_java_impl, optimize_system_prelaunch_sync, probe_java_binary,
+    recommended_java_major_for_mc, register_windows_high_perf_gpu, top_memory_consumers_mb,
+    MemoryBudget,
 };
 use crate::{AppState, RunningProcess};
 
@@ -169,6 +170,20 @@ pub async fn launch_instance_impl(
     // In-Game Skin Sync via CustomSkinLoader LocalSkin + direct online fallbacks (no localhost server!)
     if settings.enable_multi_platform_skins && instance.loader != ModLoader::Vanilla {
         let cache_dir = state.storage.cache_dir();
+
+        // A previous launch may have left CustomSkinLoader disabled (or the user toggled
+        // the mod off). Skin sync cannot work without the mod, so re-enable it first.
+        if let Some(enabled) = crate::modpack::ensure_custom_skin_loader_enabled(&game_dir) {
+            append_and_emit_log(
+                &app,
+                &state.instance_logs,
+                instance_id,
+                "INFO",
+                format!("[Skins] Re-enabled CustomSkinLoader ({})", enabled),
+            )
+            .await;
+        }
+
         match crate::modpack::ensure_custom_skin_loader_installed(
             &state.http_client,
             &game_dir,
@@ -243,6 +258,22 @@ pub async fn launch_instance_impl(
             }
             Err(_) => {}
         }
+    } else if instance.loader == ModLoader::Vanilla
+        && account
+            .skin_path
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    {
+        let msg = "Vanilla không hỗ trợ CustomSkinLoader — skin cục bộ chỉ áp dụng trong game với Fabric, Forge, NeoForge hoặc Quilt.".to_string();
+        append_and_emit_log(&app, &state.instance_logs, instance_id, "WARN", format!("[Skins] {}", msg)).await;
+        let _ = app.emit(
+            "launch-warning",
+            LaunchWarningEvent {
+                instance_id: instance_id.to_string(),
+                message: msg,
+            },
+        );
     }
 
     let versions_dir = state.storage.versions_dir();
@@ -601,13 +632,13 @@ pub async fn launch_instance_impl(
     vars.insert("clientid", "0".to_string());
     vars.insert("auth_xuid", "0".to_string());
     vars.insert("user_type", "legacy".to_string());
-    vars.insert("version_type", "HyperCraft".to_string());
+    vars.insert("version_type", "UmeLauncher".to_string());
     vars.insert("user_properties", "{}".to_string());
     vars.insert("natives_directory", natives_str.clone());
     vars.insert("library_directory", libraries_str.clone());
     vars.insert("classpath_separator", cp_sep.to_string());
-    vars.insert("launcher_name", "HyperCraft".to_string());
-    vars.insert("launcher_version", "0.1.0".to_string());
+    vars.insert("launcher_name", "UmeLauncher".to_string());
+    vars.insert("launcher_version", env!("CARGO_PKG_VERSION").to_string());
     vars.insert("classpath", classpath.clone());
 
     let mut full_args: Vec<String> = Vec::new();
@@ -615,8 +646,11 @@ pub async fn launch_instance_impl(
     full_args.push(format!("-Djava.library.path={}", natives_str));
     full_args.push(format!("-Dorg.lwjgl.librarypath={}", natives_str));
     full_args.push(format!("-Djna.tmpdir={}", natives_str));
-    full_args.push("-Dminecraft.launcher.brand=HyperCraft".to_string());
-    full_args.push("-Dminecraft.launcher.version=0.1.0".to_string());
+    full_args.push("-Dminecraft.launcher.brand=UmeLauncher".to_string());
+    full_args.push(format!(
+        "-Dminecraft.launcher.version={}",
+        env!("CARGO_PKG_VERSION")
+    ));
 
     // Include manifest JVM args (Forge/NeoForge module-path `-p`, `--add-modules`, `--add-opens`,
     // `-DlibraryDirectory`, `-DignoreList`, Fabric `-DFabricMcEmu`, etc.)
@@ -739,6 +773,23 @@ pub async fn launch_instance_impl(
         );
     }
 
+    // 11b. Optionally minimize the launcher while playing. This gives the game the WebView's
+    // CPU/GPU time and lets Windows trim the launcher's working set.
+    if settings.close_launcher_on_launch {
+        if let Some(window) = app.get_webview_window("main") {
+            if let Err(err) = window.minimize() {
+                append_and_emit_log(
+                    &app,
+                    &state.instance_logs,
+                    instance_id,
+                    "WARN",
+                    format!("Could not minimize launcher while playing: {}", err),
+                )
+                .await;
+            }
+        }
+    }
+
     // 12. Spawn stdout/stderr log + telemetry readers & exit watcher
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -790,6 +841,7 @@ pub async fn launch_instance_impl(
         let logs_wait = Arc::clone(&logs_arc);
         let id_wait = inst_id_owned.clone();
         let game_dir_wait = game_dir.clone();
+        let restore_window = settings.close_launcher_on_launch;
         tokio::spawn(async move {
             let status = child.wait().await;
             let (exit_code, success) = match status {
@@ -849,6 +901,14 @@ pub async fn launch_instance_impl(
                     reason,
                 },
             );
+
+            // Bring the launcher back if we auto-minimized it for the session.
+            if restore_window {
+                if let Some(window) = app_wait.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            }
         });
     }
 
@@ -1095,42 +1155,60 @@ fn resolve_offline_account(
         .context("Failed to auto-create default offline account 'Player'")
 }
 
-/// Resolves `(min_mb, max_mb, optional_warning)` accounting for live available RAM (~1.6x footprint)
-/// and mod count. Clamps Xmx if the user did not set it explicitly; warns if explicit Xmx is risky.
+/// Resolves `(min_mb, max_mb, optional_warning)` with a RAM Guard that reserves memory for
+/// Windows, the launcher, and capped JVM native memory. Explicit user values are clamped when
+/// they would push the process past the safe commit budget.
 pub fn resolve_launch_memory_mb(
     instance: &Instance,
     settings: &LauncherSettings,
     game_dir: &Path,
 ) -> (u32, u32, Option<String>) {
-    let mut sys = sysinfo::System::new();
-    sys.refresh_memory();
-    let available_mb = sys.available_memory() / (1024 * 1024);
-
+    let budget = MemoryBudget::current();
     let mod_count = count_installed_mod_jars(game_dir);
-    resolve_launch_memory_with_stats(instance, settings, available_mb, mod_count)
+    let (min_mb, max_mb, mut warning) =
+        resolve_launch_memory_with_budget(instance, settings, &budget, mod_count);
+
+    // Warn when a server or another heavy app is already holding a large share of RAM.
+    if let Some((name, mb)) = top_memory_consumers_mb(3)
+        .into_iter()
+        .find(|(_, mb)| *mb >= 2560)
+    {
+        let gb = mb as f64 / 1024.0;
+        let hog_warning = format!(
+            "Ứng dụng nền đang dùng nhiều RAM: {} (~{:.1} GB). Đóng bớt (nhất là server Minecraft hoặc ứng dụng nặng) để tránh crash modpack.",
+            name, gb
+        );
+        warning = Some(match warning {
+            Some(existing) => format!("{} {}", existing, hog_warning),
+            None => hog_warning,
+        });
+    }
+
+    (min_mb, max_mb, warning)
 }
 
-pub fn resolve_launch_memory_with_stats(
+pub fn resolve_launch_memory_with_budget(
     instance: &Instance,
     settings: &LauncherSettings,
-    available_mb: u64,
+    budget: &MemoryBudget,
     mod_count: usize,
 ) -> (u32, u32, Option<String>) {
-    let safe_max_xmx = compute_safe_max_xmx_mb(available_mb);
+    let safe_max_xmx = budget.safe_max_xmx_mb();
     let mut warning: Option<String> = None;
 
     let max_mem = if let Some(explicit_max) = instance.max_memory_mb {
-        let needed_mb = (explicit_max as f64 * 1.6).ceil() as u64;
-        if available_mb > 0 && available_mb < needed_mb {
+        let explicit_max = explicit_max.max(1024);
+        if explicit_max > safe_max_xmx {
             warning = Some(format!(
-                "RAM khả dụng thấp ({} MB) so với mức -Xmx {} MB (cần ~{} MB gồm cả off-heap/native). Khuyến nghị giảm RAM xuống ≤ {} MB hoặc đóng bớt ứng dụng để tránh crash OOM.",
-                available_mb, explicit_max, needed_mb, safe_max_xmx
+                "RAM Guard: đã tự giảm -Xmx từ {} MB xuống {} MB để chừa RAM cho Windows và JVM native (RAM trống {} MB). Đóng bớt ứng dụng nền rồi khởi động lại nếu modpack cần nhiều RAM hơn.",
+                explicit_max, safe_max_xmx, budget.available_mb
             ));
+            safe_max_xmx
+        } else {
+            explicit_max
         }
-        explicit_max.max(512)
     } else {
-        // Default / auto sizing: for heavy Forge/NeoForge packs (>=200 mods) aim for 8–10 GB,
-        // but NEVER exceed safe_max_xmx = (available_ram - 4 GB) / 1.6
+        // Auto mode: heavy Forge/NeoForge packs get 8-10 GB, but never above the safe budget.
         let desired = if mod_count >= 200
             && matches!(instance.loader, ModLoader::Forge | ModLoader::NeoForge)
         {
@@ -1139,11 +1217,10 @@ pub fn resolve_launch_memory_with_stats(
             settings.default_max_memory_mb.max(1024)
         };
 
-        let needed_mb = (desired as f64 * 1.6).ceil() as u64;
-        if available_mb > 0 && available_mb < needed_mb && desired > safe_max_xmx {
+        if desired > safe_max_xmx {
             warning = Some(format!(
-                "RAM khả dụng chỉ còn {} MB — tự động giới hạn -Xmx từ {} MB xuống {} MB để chừa bộ nhớ native/OS và tránh crash.",
-                available_mb, desired, safe_max_xmx
+                "RAM Guard: modpack cần ~{} MB nhưng chỉ an toàn với {} MB (RAM trống {} MB). Đã tự giảm -Xmx để tránh crash OOM.",
+                desired, safe_max_xmx, budget.available_mb
             ));
             safe_max_xmx
         } else {
@@ -1151,8 +1228,7 @@ pub fn resolve_launch_memory_with_stats(
         }
     };
 
-    // Keep -Xms lazy/modest (512M default, matching CurseForge/SKlauncher) so Windows commit stays lean
-    // during shader + chunk-mesh load spikes, unless the user explicitly configured min_memory_mb.
+    // Keep -Xms lazy/modest by default so Windows commit stays lean during shader + chunk load spikes.
     let min_mem = match instance.min_memory_mb {
         Some(explicit_min) => explicit_min.clamp(256, max_mem),
         None => 512u32.min(max_mem),
@@ -1618,25 +1694,54 @@ mod tests {
             last_played_at: None,
         };
 
-        // Available RAM = 12000 MB -> safe_max = floor((12000-4096)/1.6) = 4940 -> 4864 MB
-        // Lazy Xms defaults to 512M (matching CurseForge/SKlauncher) to keep Windows commit lean
+        // Total 32 GB, 12 GB free -> safe Xmx = 7 GB (4.5 GB reserved for native/OS)
+        let budget = MemoryBudget {
+            total_mb: 32768,
+            available_mb: 12000,
+            commit_available_mb: Some(12000),
+        };
         let (min_mb, max_mb, warn) =
-            resolve_launch_memory_with_stats(&inst, &settings, 12000, 438);
-        assert!(max_mb <= 4864, "Expected clamped Xmx <= 4864, got {}", max_mb);
+            resolve_launch_memory_with_budget(&inst, &settings, &budget, 438);
+        assert_eq!(max_mb, 7168);
         assert_eq!(min_mb, 512);
         assert!(warn.is_some());
 
-        // Lighter pack (<200 mods) also keeps Xms lazy (512 MB)
-        let (min_light, _max_light, _) =
-            resolve_launch_memory_with_stats(&inst, &settings, 24000, 50);
+        // Lighter pack (<200 mods) also keeps Xms lazy (512 MB) and uses the configured default.
+        let roomy_budget = MemoryBudget {
+            total_mb: 32768,
+            available_mb: 24000,
+            commit_available_mb: Some(24000),
+        };
+        let (min_light, max_light, _) =
+            resolve_launch_memory_with_budget(&inst, &settings, &roomy_budget, 50);
         assert_eq!(min_light, 512);
+        assert_eq!(max_light, 10240);
 
-        // Explicit max_memory_mb should warn but NOT override
+        // Explicit max_memory_mb is clamped to the safe budget instead of causing a native OOM.
         inst.max_memory_mb = Some(10240);
         let (_min2, max2, warn2) =
-            resolve_launch_memory_with_stats(&inst, &settings, 12000, 438);
-        assert_eq!(max2, 10240);
+            resolve_launch_memory_with_budget(&inst, &settings, &budget, 438);
+        assert_eq!(max2, 7168);
         assert!(warn2.is_some());
+
+        // A value below the safe ceiling is preserved.
+        inst.max_memory_mb = Some(6144);
+        let (_min3, max3, warn3) =
+            resolve_launch_memory_with_budget(&inst, &settings, &budget, 438);
+        assert_eq!(max3, 6144);
+        assert!(warn3.is_none());
+
+        // Commit charge can be the real limiter even when physical RAM looks free.
+        let commit_tight = MemoryBudget {
+            total_mb: 32768,
+            available_mb: 24000,
+            commit_available_mb: Some(5000),
+        };
+        inst.max_memory_mb = None;
+        let (_min4, max4, warn4) =
+            resolve_launch_memory_with_budget(&inst, &settings, &commit_tight, 438);
+        assert_eq!(max4, 1024);
+        assert!(warn4.is_some());
     }
 
     #[tokio::test]

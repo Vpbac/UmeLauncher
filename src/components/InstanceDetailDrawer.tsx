@@ -1,0 +1,880 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  X,
+  Play,
+  Square,
+  FolderOpen,
+  Trash2,
+  Package,
+  Sliders,
+  Terminal,
+  Search,
+  Zap,
+  Loader2,
+  Save,
+  Copy,
+  Activity,
+  Cpu,
+  HardDrive,
+  RefreshCw,
+} from "lucide-react";
+import type {
+  GcProfile,
+  InstalledMod,
+  Instance,
+  LogEntry,
+  SystemSpecs,
+  UpdateInstanceRequest,
+} from "../types/launcher";
+import { api, type TelemetrySnapshot } from "../api/safeTauri";
+import {
+  extractErrorMessage,
+  formatBytes,
+  formatMb,
+  formatPlayTime,
+  getGcProfileMeta,
+  getLoaderMeta,
+} from "../utils/format";
+import { useToast } from "./ToastProvider";
+
+interface InstanceDetailDrawerProps {
+  instance: Instance | null;
+  onClose: () => void;
+  isRunning: boolean;
+  runningPid?: number;
+  onLaunch: (instance: Instance) => void;
+  onStop: (instance: Instance) => void;
+  onUpdated: (updated: Instance) => void;
+  onDeleted: (instanceId: string) => void;
+  logs: LogEntry[];
+  telemetry: TelemetrySnapshot | null;
+  onClearLogs: (instanceId: string) => void;
+  systemSpecs: SystemSpecs | null;
+}
+
+type DrawerTab = "mods" | "settings" | "console";
+
+const GC_PROFILES: GcProfile[] = ["g1LowLatency", "zgc", "aikar", "shenandoah", "custom"];
+
+export function InstanceDetailDrawer({
+  instance,
+  onClose,
+  isRunning,
+  runningPid,
+  onLaunch,
+  onStop,
+  onUpdated,
+  onDeleted,
+  logs,
+  telemetry,
+  onClearLogs,
+  systemSpecs,
+}: InstanceDetailDrawerProps) {
+  const { notify } = useToast();
+  const [activeTab, setActiveTab] = useState<DrawerTab>("mods");
+
+  // Mods state
+  const [mods, setMods] = useState<InstalledMod[]>([]);
+  const [loadingMods, setLoadingMods] = useState(false);
+  const [modSearch, setModSearch] = useState("");
+  const [installingFps, setInstallingFps] = useState(false);
+
+  // Settings form state
+  const [editName, setEditName] = useState("");
+  const [minMem, setMinMem] = useState(1024);
+  const [maxMem, setMaxMem] = useState(4096);
+  const [gcProfile, setGcProfile] = useState<GcProfile>("g1LowLatency");
+  const [javaPath, setJavaPath] = useState("");
+  const [useAgent, setUseAgent] = useState(true);
+  const [customResolution, setCustomResolution] = useState(false);
+  const [resWidth, setResWidth] = useState(1280);
+  const [resHeight, setResHeight] = useState(720);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [jvmArgsText, setJvmArgsText] = useState("");
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Console state
+  const [logFilter, setLogFilter] = useState<"ALL" | "WARN" | "ERROR">("ALL");
+  const logEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!instance) return;
+    setEditName(instance.name);
+    setMinMem(instance.minMemoryMb ?? 1024);
+    setMaxMem(instance.maxMemoryMb ?? 4096);
+    setGcProfile(instance.gcProfile);
+    setJavaPath(instance.javaPath ?? "");
+    setUseAgent(instance.useHypercraftAgent);
+    const hasCustomRes =
+      instance.resolutionWidth !== null || instance.resolutionHeight !== null;
+    setCustomResolution(hasCustomRes);
+    setResWidth(instance.resolutionWidth ?? 1280);
+    setResHeight(instance.resolutionHeight ?? 720);
+    setFullscreen(instance.fullscreen);
+    setJvmArgsText(instance.jvmArgs.join(" "));
+  }, [instance]);
+
+  const loadMods = async (id: string) => {
+    setLoadingMods(true);
+    try {
+      const list = await api.listInstanceMods(id);
+      setMods(list);
+    } catch (err) {
+      notify("Failed to list mods", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setLoadingMods(false);
+    }
+  };
+
+  useEffect(() => {
+    if (instance && activeTab === "mods") {
+      loadMods(instance.id);
+    }
+  }, [instance?.id, activeTab]);
+
+  useEffect(() => {
+    if (activeTab === "console") {
+      logEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [logs.length, activeTab]);
+
+  if (!instance) return null;
+
+  const loaderMeta = getLoaderMeta(instance.loader);
+  const maxSystemRam = Math.max(4096, Math.min(32768, systemSpecs?.totalMemoryMb ?? 16384));
+
+  const handleToggleMod = async (mod: InstalledMod) => {
+    try {
+      const updated = await api.toggleInstanceMod(instance.id, mod.filename, !mod.enabled);
+      setMods((prev) => prev.map((m) => (m.filename === mod.filename ? updated : m)));
+    } catch (err) {
+      notify("Failed to toggle mod", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    }
+  };
+
+  const handleDeleteMod = async (mod: InstalledMod) => {
+    try {
+      await api.removeInstanceMod(instance.id, mod.filename);
+      setMods((prev) => prev.filter((m) => m.filename !== mod.filename));
+      notify(`Removed ${mod.name}`, { variant: "info" });
+    } catch (err) {
+      notify("Failed to remove mod", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    }
+  };
+
+  const handleInstallFpsPack = async () => {
+    setInstallingFps(true);
+    try {
+      const installed = await api.installFpsModPack(instance.id);
+      notify("FPS Boost Pack Installed!", {
+        description: `Installed ${installed.length} optimization mods for ${instance.mcVersion} (${loaderMeta.label}).`,
+        variant: "success",
+      });
+      await loadMods(instance.id);
+    } catch (err) {
+      notify("FPS Pack installation failed", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setInstallingFps(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    try {
+      const req: UpdateInstanceRequest = {
+        id: instance.id,
+        name: editName.trim() || instance.name,
+        minMemoryMb: Math.min(minMem, maxMem),
+        maxMemoryMb: maxMem,
+        gcProfile,
+        javaPath: javaPath.trim() ? javaPath.trim() : null,
+        useHypercraftAgent: useAgent,
+        resolutionWidth: customResolution ? (resWidth > 0 ? resWidth : 1280) : null,
+        resolutionHeight: customResolution ? (resHeight > 0 ? resHeight : 720) : null,
+        fullscreen,
+        jvmArgs: jvmArgsText
+          .split(/\s+/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+      const updated = await api.updateInstance(req);
+      onUpdated(updated);
+      notify("Instance settings saved", { variant: "success" });
+    } catch (err) {
+      notify("Failed to save settings", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleDeleteInstance = async () => {
+    if (!window.confirm(`Delete instance "${instance.name}"? This cannot be undone.`)) return;
+    try {
+      await api.deleteInstance(instance.id);
+      onDeleted(instance.id);
+      onClose();
+      notify(`Deleted "${instance.name}"`, { variant: "info" });
+    } catch (err) {
+      notify("Failed to delete instance", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    }
+  };
+
+  const filteredMods = mods.filter((m) => {
+    if (!modSearch.trim()) return true;
+    const q = modSearch.toLowerCase();
+    return (
+      m.name.toLowerCase().includes(q) ||
+      m.filename.toLowerCase().includes(q) ||
+      (m.modId?.toLowerCase().includes(q) ?? false)
+    );
+  });
+
+  const filteredLogs = logs.filter((entry) => {
+    if (logFilter === "ALL") return true;
+    const lvl = entry.level.toUpperCase();
+    if (logFilter === "ERROR") return lvl.includes("ERR") || lvl.includes("FATAL");
+    return lvl.includes("WARN") || lvl.includes("ERR") || lvl.includes("FATAL");
+  });
+
+  return (
+    <div className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm flex justify-end">
+      <div className="w-full max-w-3xl h-full bg-hyper-surface border-l border-hyper-border shadow-2xl flex flex-col">
+        {/* Drawer Header */}
+        <div className="px-6 py-4 border-b border-hyper-border bg-hyper-panel/70 flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-lg font-bold text-slate-100 truncate">{instance.name}</h2>
+              <span className="hc-badge bg-hyper-bg border border-hyper-border text-slate-200 font-mono">
+                MC {instance.mcVersion}
+              </span>
+              <span className={`hc-badge ${loaderMeta.badgeClass}`}>
+                {loaderMeta.label}
+                {instance.loaderVersion ? ` ${instance.loaderVersion}` : ""}
+              </span>
+              {isRunning && (
+                <span className="hc-badge bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 animate-pulse">
+                  RUNNING {runningPid ? `• PID ${runningPid}` : ""}
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-slate-400 mt-1 flex items-center gap-3">
+              <span>Playtime: {formatPlayTime(instance.playTimeSeconds)}</span>
+              <span>•</span>
+              <span>GC: {getGcProfileMeta(instance.gcProfile).label}</span>
+              <span>•</span>
+              <span>RAM: {formatMb(instance.maxMemoryMb ?? 4096)}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {isRunning ? (
+              <button onClick={() => onStop(instance)} className="hc-btn-danger py-2 px-3.5">
+                <Square className="w-3.5 h-3.5 fill-current" />
+                Stop
+              </button>
+            ) : (
+              <button onClick={() => onLaunch(instance)} className="hc-btn-primary py-2 px-4">
+                <Play className="w-3.5 h-3.5 fill-current" />
+                Play
+              </button>
+            )}
+            <button
+              onClick={() => api.openInstanceFolder(instance.id)}
+              className="hc-btn-secondary p-2"
+              title="Open Instance Folder"
+            >
+              <FolderOpen className="w-4 h-4" />
+            </button>
+            <button
+              onClick={handleDeleteInstance}
+              className="hc-btn-secondary p-2 hover:text-red-400 hover:border-red-500/40"
+              title="Delete Instance"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+            <button
+              onClick={onClose}
+              className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-hyper-border/50"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <div className="px-6 pt-3 border-b border-hyper-border flex items-center gap-1 bg-hyper-surface">
+          {[
+            { id: "mods" as const, label: "Mods", icon: Package, badge: mods.length },
+            { id: "settings" as const, label: "Settings", icon: Sliders },
+            {
+              id: "console" as const,
+              label: "Live Console & Telemetry",
+              icon: Terminal,
+              badge: isRunning ? "LIVE" : undefined,
+            },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors ${
+                  active
+                    ? "border-hyper-accent text-emerald-300"
+                    : "border-transparent text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {tab.label}
+                {tab.badge !== undefined && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      tab.badge === "LIVE"
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : "bg-hyper-panel text-slate-300"
+                    }`}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Tab Body */}
+        <div className="flex-1 overflow-y-auto p-6">
+          {/* MODS TAB */}
+          {activeTab === "mods" && (
+            <div className="space-y-4">
+              {/* Prominent 1-Click FPS Boost Pack Banner */}
+              <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-500/15 via-cyan-500/10 to-hyper-panel border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                    <Zap className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-100">
+                      1-Click Install FPS Boost Pack
+                    </div>
+                    <div className="text-xs text-slate-400 mt-0.5">
+                      Auto-downloads Sodium / Embeddium, Lithium, FerriteCore, ImmediatelyFast &amp;
+                      EntityCulling for {loaderMeta.label} {instance.mcVersion}.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={handleInstallFpsPack}
+                  disabled={installingFps || instance.loader === "vanilla"}
+                  className="hc-btn-primary shrink-0"
+                  title={
+                    instance.loader === "vanilla"
+                      ? "Switch to Fabric, Forge, NeoForge, or Quilt to install mods"
+                      : "Install FPS Boost Pack"
+                  }
+                >
+                  {installingFps ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Installing...
+                    </>
+                  ) : (
+                    <>
+                      <Zap className="w-4 h-4" />
+                      Install FPS Pack
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Search & Controls */}
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={modSearch}
+                    onChange={(e) => setModSearch(e.target.value)}
+                    placeholder="Filter installed mods..."
+                    className="hc-input pl-9"
+                  />
+                </div>
+                <button
+                  onClick={() => loadMods(instance.id)}
+                  className="hc-btn-secondary px-3"
+                  title="Refresh Mods"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loadingMods ? "animate-spin" : ""}`} />
+                </button>
+                <button
+                  onClick={() => api.openInstanceFolder(instance.id)}
+                  className="hc-btn-secondary"
+                >
+                  <FolderOpen className="w-4 h-4" />
+                  Folder
+                </button>
+              </div>
+
+              {/* Mods List */}
+              {loadingMods ? (
+                <div className="py-12 flex items-center justify-center text-slate-400 gap-2 text-sm">
+                  <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                  Scanning mods folder...
+                </div>
+              ) : filteredMods.length === 0 ? (
+                <div className="py-12 text-center border border-dashed border-hyper-border rounded-xl">
+                  <Package className="w-8 h-8 text-slate-600 mx-auto mb-2" />
+                  <div className="text-sm font-medium text-slate-300">
+                    {mods.length === 0 ? "No mods installed yet" : "No mods match your filter"}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Use the 1-Click FPS Boost Pack above or browse Modrinth in Discover.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredMods.map((mod) => (
+                    <div
+                      key={mod.filename}
+                      className={`p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                        mod.enabled
+                          ? "bg-hyper-panel/70 border-hyper-border"
+                          : "bg-hyper-bg/60 border-hyper-border/50 opacity-65"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-slate-100 truncate">
+                            {mod.name}
+                          </span>
+                          {mod.version && (
+                            <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-hyper-bg text-cyan-300 border border-hyper-border">
+                              v{mod.version}
+                            </span>
+                          )}
+                          {!mod.enabled && (
+                            <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-slate-700/60 text-slate-300">
+                              Disabled
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                          {mod.filename} • {formatBytes(mod.sizeBytes)}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => handleToggleMod(mod)}
+                          className={`relative w-10 h-5 rounded-full transition-colors ${
+                            mod.enabled ? "bg-emerald-500" : "bg-slate-700"
+                          }`}
+                          title={mod.enabled ? "Disable mod" : "Enable mod"}
+                        >
+                          <span
+                            className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                              mod.enabled ? "translate-x-5" : "translate-x-0"
+                            }`}
+                          />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteMod(mod)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                          title="Delete mod"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SETTINGS TAB */}
+          {activeTab === "settings" && (
+            <form onSubmit={handleSaveSettings} className="space-y-5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Instance Name
+                </label>
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="hc-input"
+                />
+              </div>
+
+              {/* RAM Sliders */}
+              <div className="p-4 rounded-xl bg-hyper-panel/60 border border-hyper-border space-y-4">
+                <div className="space-y-2">
+                  <div className="flex justify-between text-xs">
+                    <span className="font-semibold text-slate-200">Minimum RAM (-Xms)</span>
+                    <span className="font-mono text-cyan-300 font-bold">{formatMb(minMem)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={512}
+                    max={maxMem}
+                    step={256}
+                    value={Math.min(minMem, maxMem)}
+                    onChange={(e) => setMinMem(Number(e.target.value))}
+                    className="w-full hc-slider"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <div className="flex justify-between text-xs">
+                    <span className="font-semibold text-slate-200">Maximum RAM (-Xmx)</span>
+                    <span className="font-mono text-emerald-400 font-bold">{formatMb(maxMem)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1024}
+                    max={maxSystemRam}
+                    step={512}
+                    value={maxMem}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setMaxMem(val);
+                      if (minMem > val) setMinMem(val);
+                    }}
+                    className="w-full hc-slider"
+                  />
+                </div>
+              </div>
+
+              {/* GC Profile */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  JVM GC Profile
+                </label>
+                <select
+                  value={gcProfile}
+                  onChange={(e) => setGcProfile(e.target.value as GcProfile)}
+                  className="hc-select"
+                >
+                  {GC_PROFILES.map((p) => (
+                    <option key={p} value={p}>
+                      {getGcProfileMeta(p).label} — {getGcProfileMeta(p).tagline}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Java Path Override */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Java Executable Override (optional)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={javaPath}
+                    onChange={(e) => setJavaPath(e.target.value)}
+                    placeholder="Auto-detect best Java for this MC version"
+                    className="hc-input font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const picked = await api.pickJavaExecutable();
+                      if (picked) setJavaPath(picked);
+                    }}
+                    className="hc-btn-secondary shrink-0"
+                  >
+                    Browse
+                  </button>
+                </div>
+              </div>
+
+              {/* Resolution & Fullscreen */}
+              <div className="p-4 rounded-xl bg-hyper-panel/60 border border-hyper-border space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-100">
+                      Custom Window Resolution
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {customResolution
+                        ? "Overrides Minecraft window size via --width / --height."
+                        : "Off (Recommended) — lets Minecraft options.txt & modpack GUI scale control window size."}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCustomResolution((v) => !v)}
+                    className={`relative w-10 h-5 rounded-full transition-colors shrink-0 ${
+                      customResolution ? "bg-emerald-500" : "bg-slate-700"
+                    }`}
+                    aria-label="Toggle custom window resolution"
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                        customResolution ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      Width
+                    </label>
+                    <input
+                      type="number"
+                      value={resWidth}
+                      onChange={(e) => setResWidth(Number(e.target.value))}
+                      disabled={!customResolution}
+                      className="hc-input font-mono disabled:opacity-45"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                      Height
+                    </label>
+                    <input
+                      type="number"
+                      value={resHeight}
+                      onChange={(e) => setResHeight(Number(e.target.value))}
+                      disabled={!customResolution}
+                      className="hc-input font-mono disabled:opacity-45"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-hyper-bg border border-hyper-border cursor-pointer h-[38px]">
+                    <input
+                      type="checkbox"
+                      checked={fullscreen}
+                      onChange={(e) => setFullscreen(e.target.checked)}
+                      className="rounded border-hyper-border bg-hyper-panel text-emerald-500"
+                    />
+                    <span className="text-xs font-medium text-slate-200">Fullscreen</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Agent toggle */}
+              <label className="flex items-center justify-between p-3.5 rounded-xl bg-hyper-panel/60 border border-hyper-border cursor-pointer">
+                <div>
+                  <div className="text-xs font-semibold text-slate-100">
+                    HyperCraft Performance &amp; Telemetry Agent
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Attaches hypercraft-agent.jar for real-time Heap/GC/CPU stats
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={useAgent}
+                  onChange={(e) => setUseAgent(e.target.checked)}
+                  className="w-4 h-4 rounded border-hyper-border bg-hyper-bg text-emerald-500"
+                />
+              </label>
+
+              {/* Custom JVM Args */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                  Extra Custom JVM Arguments (space-separated)
+                </label>
+                <textarea
+                  rows={3}
+                  value={jvmArgsText}
+                  onChange={(e) => setJvmArgsText(e.target.value)}
+                  placeholder="-Djava.net.preferIPv4Stack=true -Dfml.ignoreInvalidMinecraftCertificates=true"
+                  className="hc-input font-mono text-xs"
+                />
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button type="submit" disabled={savingSettings} className="hc-btn-primary">
+                  {savingSettings ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Save className="w-4 h-4" />
+                  )}
+                  Save Instance Settings
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* LIVE CONSOLE & TELEMETRY TAB */}
+          {activeTab === "console" && (
+            <div className="space-y-4">
+              {/* Real-time Telemetry Dashboard */}
+              <div className="p-4 rounded-xl bg-hyper-panel/80 border border-hyper-border space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+                    <Activity className="w-4 h-4" />
+                    HyperCraft Java Agent Telemetry
+                  </div>
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    {telemetry
+                      ? `Uptime ${Math.floor(telemetry.uptimeMs / 1000)}s • Soft-GC: ${telemetry.softGcCount}`
+                      : isRunning
+                        ? "Waiting for agent heartbeat..."
+                        : "Launch instance to stream live JVM metrics"}
+                  </span>
+                </div>
+
+                {/* Heap Bar */}
+                <div>
+                  <div className="flex justify-between text-xs mb-1">
+                    <span className="text-slate-400 flex items-center gap-1.5">
+                      <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+                      JVM Heap Usage
+                    </span>
+                    <span className="font-mono text-slate-100">
+                      {telemetry
+                        ? `${telemetry.heapUsedMb.toFixed(0)} MB / ${telemetry.heapMaxMb.toFixed(0)} MB (${telemetry.heapOccupancyPct.toFixed(1)}%)`
+                        : `0 MB / ${instance.maxMemoryMb ?? 4096} MB`}
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full rounded-full bg-hyper-bg overflow-hidden border border-hyper-border">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        (telemetry?.heapOccupancyPct ?? 0) > 85
+                          ? "bg-gradient-to-r from-amber-500 to-red-500"
+                          : "bg-gradient-to-r from-emerald-500 to-cyan-400"
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.max(0, telemetry?.heapOccupancyPct ?? 0))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Metric Pills */}
+                <div className="grid grid-cols-4 gap-2.5">
+                  <div className="p-2.5 rounded-lg bg-hyper-bg border border-hyper-border">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                      GC Count
+                    </div>
+                    <div className="text-sm font-mono font-bold text-slate-100 mt-0.5">
+                      {telemetry ? telemetry.gcCount : "—"}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-hyper-bg border border-hyper-border">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                      GC Pause
+                    </div>
+                    <div className="text-sm font-mono font-bold text-cyan-300 mt-0.5">
+                      {telemetry ? `${telemetry.gcTimeMs} ms` : "—"}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-hyper-bg border border-hyper-border">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                      Live Threads
+                    </div>
+                    <div className="text-sm font-mono font-bold text-purple-300 mt-0.5">
+                      {telemetry ? telemetry.liveThreads : "—"}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-hyper-bg border border-hyper-border">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                      <Cpu className="w-3 h-3" />
+                      CPU %
+                    </div>
+                    <div className="text-sm font-mono font-bold text-emerald-300 mt-0.5">
+                      {telemetry ? `${telemetry.processCpuPct.toFixed(1)}%` : "—"}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Console Toolbar */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  {(["ALL", "WARN", "ERROR"] as const).map((lvl) => (
+                    <button
+                      key={lvl}
+                      onClick={() => setLogFilter(lvl)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                        logFilter === lvl
+                          ? "bg-hyper-accent/20 text-emerald-300 border border-hyper-accent/40"
+                          : "bg-hyper-panel text-slate-400 border border-hyper-border hover:text-slate-200"
+                      }`}
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => {
+                      const text = filteredLogs
+                        .map((l) => `[${l.timestamp}] [${l.level}] ${l.message}`)
+                        .join("\n");
+                      navigator.clipboard.writeText(text);
+                      notify("Copied console logs", { variant: "info" });
+                    }}
+                    className="hc-btn-secondary py-1 px-2.5 text-xs"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy
+                  </button>
+                  <button
+                    onClick={() => onClearLogs(instance.id)}
+                    className="hc-btn-secondary py-1 px-2.5 text-xs"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              {/* Log Stream */}
+              <div className="h-[360px] rounded-xl bg-[#06080d] border border-hyper-border p-3 overflow-y-auto font-mono text-[11px] leading-relaxed select-text">
+                {filteredLogs.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-slate-600">
+                    No console output yet. Click Play to launch Minecraft.
+                  </div>
+                ) : (
+                  filteredLogs.map((entry, idx) => {
+                    const lvl = entry.level.toUpperCase();
+                    const color = lvl.includes("ERR") || lvl.includes("FATAL")
+                      ? "text-red-400"
+                      : lvl.includes("WARN")
+                        ? "text-amber-300"
+                        : "text-slate-300";
+                    return (
+                      <div key={idx} className={`whitespace-pre-wrap break-all ${color}`}>
+                        <span className="text-slate-600 mr-2">
+                          {entry.timestamp.slice(11, 19) || entry.timestamp}
+                        </span>
+                        <span className="text-slate-500 mr-2">[{entry.level}]</span>
+                        <span>{entry.message}</span>
+                      </div>
+                    );
+                  })
+                )}
+                <div ref={logEndRef} />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

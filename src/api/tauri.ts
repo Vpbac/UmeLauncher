@@ -1,0 +1,280 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  Account,
+  CreateInstanceRequest,
+  InstalledMod,
+  Instance,
+  JavaInstallation,
+  JvmFlagsRequest,
+  JvmFlagsResponse,
+  LauncherSettings,
+  LaunchResult,
+  LoaderVersionInfo,
+  LogEntry,
+  McVersionInfo,
+  ModLoader,
+  ModpackImportResult,
+  ModrinthSearchResponse,
+  ModrinthVersion,
+  PrelaunchOptimizationResult,
+  RecommendedFpsMod,
+  SystemSpecs,
+  UpdateInstanceRequest,
+} from "../types/launcher";
+
+// ============================================================================
+// Accounts
+// ============================================================================
+
+export function listAccounts(): Promise<Account[]> {
+  return invoke<Account[]>("list_accounts");
+}
+
+export function createOfflineAccount(username: string): Promise<Account> {
+  return invoke<Account>("create_offline_account", { username });
+}
+
+export function deleteAccount(accountId: string): Promise<void> {
+  return invoke<void>("delete_account", { accountId });
+}
+
+export function setActiveAccount(
+  accountId: string | null
+): Promise<LauncherSettings> {
+  return invoke<LauncherSettings>("set_active_account", { accountId });
+}
+
+// ============================================================================
+// Local PNG Skins
+// ============================================================================
+
+export function setAccountSkin(
+  accountId: string,
+  skinPath: string | null,
+  skinModel?: string | null
+): Promise<Account> {
+  return invoke<Account>("set_account_skin", {
+    accountId,
+    skinPath,
+    skinModel: skinModel ?? null,
+  });
+}
+
+export function getLocalSkinDataUrl(skinPath: string): Promise<string | null> {
+  return invoke<string | null>("get_local_skin_data_url", { skinPath });
+}
+
+// ============================================================================
+// Instances & Settings
+// ============================================================================
+
+export function listInstances(): Promise<Instance[]> {
+  return invoke<Instance[]>("list_instances");
+}
+
+export function createInstance(
+  request: CreateInstanceRequest
+): Promise<Instance> {
+  return invoke<Instance>("create_instance", { request });
+}
+
+export function updateInstance(
+  request: UpdateInstanceRequest
+): Promise<Instance> {
+  return invoke<Instance>("update_instance", { request });
+}
+
+export function deleteInstance(instanceId: string): Promise<void> {
+  return invoke<void>("delete_instance", { instanceId });
+}
+
+export function getSettings(): Promise<LauncherSettings> {
+  return invoke<LauncherSettings>("get_settings");
+}
+
+export function saveSettings(
+  settings: LauncherSettings
+): Promise<LauncherSettings> {
+  return invoke<LauncherSettings>("save_settings", { settings });
+}
+
+export function openInstanceFolder(instanceId: string): Promise<void> {
+  return invoke<void>("open_instance_folder", { instanceId });
+}
+
+// ============================================================================
+// Minecraft Core & Launching
+// ============================================================================
+
+export function listMcVersions(
+  includeSnapshots?: boolean
+): Promise<McVersionInfo[]> {
+  return invoke<McVersionInfo[]>("list_mc_versions", {
+    includeSnapshots: includeSnapshots ?? false,
+  });
+}
+
+export function listLoaderVersions(
+  loader: ModLoader,
+  mcVersion: string
+): Promise<LoaderVersionInfo[]> {
+  return invoke<LoaderVersionInfo[]>("list_loader_versions", {
+    loader,
+    mcVersion,
+  });
+}
+
+export function launchInstance(
+  instanceId: string,
+  accountId?: string | null
+): Promise<LaunchResult> {
+  return invoke<LaunchResult>("launch_instance", {
+    instanceId,
+    accountId: accountId ?? null,
+  });
+}
+
+export function stopInstance(instanceId: string): Promise<void> {
+  return invoke<void>("stop_instance", { instanceId });
+}
+
+export function getInstanceLogs(instanceId: string): Promise<LogEntry[]> {
+  return invoke<LogEntry[]>("get_instance_logs", { instanceId });
+}
+
+// ============================================================================
+// Optimizer & Java Runtime
+// ============================================================================
+
+export function getSystemSpecs(): Promise<SystemSpecs> {
+  return invoke<SystemSpecs>("get_system_specs");
+}
+
+export function detectJavaInstallations(): Promise<JavaInstallation[]> {
+  return invoke<JavaInstallation[]>("detect_java_installations");
+}
+
+export function installAdoptiumJava(
+  majorVersion: number
+): Promise<JavaInstallation> {
+  return invoke<JavaInstallation>("install_adoptium_java", { majorVersion });
+}
+
+export function generateJvmFlags(
+  request: JvmFlagsRequest
+): Promise<JvmFlagsResponse> {
+  return invoke<JvmFlagsResponse>("generate_jvm_flags", { request });
+}
+
+export function getRecommendedFpsMods(
+  loader: ModLoader,
+  mcVersion: string
+): Promise<RecommendedFpsMod[]> {
+  return invoke<RecommendedFpsMod[]>("get_recommended_fps_mods", {
+    loader,
+    mcVersion,
+  });
+}
+
+export function optimizeSystemPrelaunch(
+  pid?: number | null
+): Promise<PrelaunchOptimizationResult> {
+  return invoke<PrelaunchOptimizationResult>("optimize_system_prelaunch", {
+    pid: pid ?? null,
+  });
+}
+
+// ============================================================================
+// Modpacks & Modrinth
+// ============================================================================
+
+export function importModpackFile(
+  filePath: string,
+  instanceName?: string | null
+): Promise<ModpackImportResult> {
+  return invoke<ModpackImportResult>("import_modpack_file", {
+    filePath,
+    instanceName: instanceName ?? null,
+  });
+}
+
+export function searchModrinth(params: {
+  query: string;
+  projectType?: string | null;
+  mcVersion?: string | null;
+  loader?: ModLoader | null;
+  limit?: number | null;
+  offset?: number | null;
+}): Promise<ModrinthSearchResponse> {
+  return invoke<ModrinthSearchResponse>("search_modrinth", {
+    query: params.query,
+    projectType: params.projectType ?? null,
+    mcVersion: params.mcVersion ?? null,
+    loader: params.loader ?? null,
+    limit: params.limit ?? null,
+    offset: params.offset ?? null,
+  });
+}
+
+export function getModrinthVersions(
+  projectId: string,
+  mcVersion?: string | null,
+  loader?: ModLoader | null
+): Promise<ModrinthVersion[]> {
+  return invoke<ModrinthVersion[]>("get_modrinth_versions", {
+    projectId,
+    mcVersion: mcVersion ?? null,
+    loader: loader ?? null,
+  });
+}
+
+export function installModrinthModpack(
+  projectId: string,
+  versionId?: string | null,
+  instanceName?: string | null
+): Promise<ModpackImportResult> {
+  return invoke<ModpackImportResult>("install_modrinth_modpack", {
+    projectId,
+    versionId: versionId ?? null,
+    instanceName: instanceName ?? null,
+  });
+}
+
+export function installModrinthMod(
+  instanceId: string,
+  projectId: string,
+  versionId?: string | null
+): Promise<InstalledMod> {
+  return invoke<InstalledMod>("install_modrinth_mod", {
+    instanceId,
+    projectId,
+    versionId: versionId ?? null,
+  });
+}
+
+export function installFpsModPack(instanceId: string): Promise<InstalledMod[]> {
+  return invoke<InstalledMod[]>("install_fps_mod_pack", { instanceId });
+}
+
+export function listInstanceMods(instanceId: string): Promise<InstalledMod[]> {
+  return invoke<InstalledMod[]>("list_instance_mods", { instanceId });
+}
+
+export function toggleInstanceMod(
+  instanceId: string,
+  filename: string,
+  enabled: boolean
+): Promise<InstalledMod> {
+  return invoke<InstalledMod>("toggle_instance_mod", {
+    instanceId,
+    filename,
+    enabled,
+  });
+}
+
+export function removeInstanceMod(
+  instanceId: string,
+  filename: string
+): Promise<void> {
+  return invoke<void>("remove_instance_mod", { instanceId, filename });
+}

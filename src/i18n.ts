@@ -195,7 +195,13 @@ const en: Dict = {
   "drawer.updateAvailable": "Update available",
   "drawer.updateWarning":
     "Keep the same version as your server to avoid being kicked for mod mismatch. Updating is your choice.",
-  "drawer.updateAll": "Apply this update",
+  "drawer.updateAll": "Update all",
+  "drawer.updateAllCount": "Update all ({count})",
+  "drawer.applyUpdate": "Apply this update",
+  "drawer.updatingAllProgress": "Updating {done}/{total}...",
+  "drawer.updateAllConfirm": "Update all {count} mod(s)?",
+  "drawer.updateAllDone": "Updated {count} mod(s)",
+  "drawer.updateAllPartial": "Updated {ok} mod(s), {failed} failed",
   "toast.dropModpack": "Drop a .mrpack or .zip modpack to import",
   "toast.dropImporting": "Importing {name}...",
 };
@@ -360,7 +366,13 @@ const vi: Dict = {
   "drawer.updateAvailable": "Có bản cập nhật",
   "drawer.updateWarning":
     "Giữ đúng phiên bản server để tránh bị kick do lệch mod. Việc cập nhật do bạn quyết định.",
-  "drawer.updateAll": "Áp dụng cập nhật này",
+  "drawer.updateAll": "Cập nhật tất cả",
+  "drawer.updateAllCount": "Cập nhật tất cả ({count})",
+  "drawer.applyUpdate": "Áp dụng cập nhật này",
+  "drawer.updatingAllProgress": "Đang cập nhật {done}/{total}...",
+  "drawer.updateAllConfirm": "Cập nhật tất cả {count} mod?",
+  "drawer.updateAllDone": "Đã cập nhật {count} mod",
+  "drawer.updateAllPartial": "Đã cập nhật {ok} mod, {failed} mod lỗi",
   "toast.dropModpack": "Thả file modpack .mrpack hoặc .zip để nhập",
   "toast.dropImporting": "Đang nhập {name}...",
 };

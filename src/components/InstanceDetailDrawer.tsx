@@ -19,6 +19,7 @@ import {
   RefreshCw,
   ArrowRight,
   ShieldAlert,
+  Download,
 } from "lucide-react";
 import type {
   GcProfile,
@@ -89,6 +90,11 @@ export function InstanceDetailDrawer({
   const [updateWarnings, setUpdateWarnings] = useState<string[]>([]);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState<string | null>(null);
+  const [updatingAll, setUpdatingAll] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const [updatesChecked, setUpdatesChecked] = useState(false);
 
   // Settings form state
@@ -148,6 +154,9 @@ export function InstanceDetailDrawer({
     setUpdates([]);
     setUpdateWarnings([]);
     setUpdatesChecked(false);
+    setApplyingUpdate(null);
+    setUpdatingAll(false);
+    setUpdateProgress(null);
   }, [instance?.id]);
 
   useEffect(() => {
@@ -226,6 +235,18 @@ export function InstanceDetailDrawer({
     }
   };
 
+  const applyUpdate = async (update: ModUpdateInfo) => {
+    const installed = await api.applyModUpdate({
+      instanceId: instance.id,
+      currentFilename: update.filename,
+      newFilename: update.newFilename,
+      downloadUrls: update.downloadUrls,
+      sha1: update.sha1,
+    });
+    setMods((prev) => prev.map((m) => (m.filename === update.filename ? installed : m)));
+    setUpdates((prev) => prev.filter((u) => u.filename !== update.filename));
+  };
+
   const handleApplyUpdate = async (update: ModUpdateInfo) => {
     const confirmed = window.confirm(
       `Update ${update.name}?\n\n` +
@@ -236,15 +257,7 @@ export function InstanceDetailDrawer({
 
     setApplyingUpdate(update.filename);
     try {
-      const installed = await api.applyModUpdate({
-        instanceId: instance.id,
-        currentFilename: update.filename,
-        newFilename: update.newFilename,
-        downloadUrls: update.downloadUrls,
-        sha1: update.sha1,
-      });
-      setMods((prev) => prev.map((m) => (m.filename === update.filename ? installed : m)));
-      setUpdates((prev) => prev.filter((u) => u.filename !== update.filename));
+      await applyUpdate(update);
       notify(`Updated ${update.name}`, {
         description: `${update.currentVersion} → ${update.latestVersion}`,
         variant: "success",
@@ -256,6 +269,49 @@ export function InstanceDetailDrawer({
       });
     } finally {
       setApplyingUpdate(null);
+    }
+  };
+
+  const handleApplyAllUpdates = async () => {
+    const pending = [...updates];
+    if (pending.length === 0 || updatingAll) return;
+
+    const confirmed = window.confirm(
+      `${t("drawer.updateAllConfirm", { count: pending.length })}\n\n` +
+        pending
+          .map((u) => `• ${u.name}: v${u.currentVersion} → v${u.latestVersion}`)
+          .join("\n") +
+        `\n\n${t("drawer.updateWarning")}`
+    );
+    if (!confirmed) return;
+
+    setUpdatingAll(true);
+    let succeeded = 0;
+    const failures: string[] = [];
+    for (let i = 0; i < pending.length; i++) {
+      const update = pending[i];
+      setUpdateProgress({ done: i + 1, total: pending.length });
+      setApplyingUpdate(update.filename);
+      try {
+        await applyUpdate(update);
+        succeeded += 1;
+      } catch (err) {
+        failures.push(`${update.name}: ${extractErrorMessage(err)}`);
+      }
+    }
+    setApplyingUpdate(null);
+    setUpdatingAll(false);
+    setUpdateProgress(null);
+
+    if (failures.length === 0) {
+      notify(t("drawer.updateAllDone", { count: succeeded }), {
+        variant: "success",
+      });
+    } else {
+      notify(t("drawer.updateAllPartial", { ok: succeeded, failed: failures.length }), {
+        description: failures.join(" • "),
+        variant: "warning",
+      });
     }
   };
 
@@ -539,12 +595,35 @@ export function InstanceDetailDrawer({
               {/* Mod update results (check-then-confirm, never silent) */}
               {(updates.length > 0 || updateWarnings.length > 0 || updatesChecked) && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-2.5">
-                  <div className="flex items-start gap-2">
-                    <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                    <div className="text-[11px] text-amber-200/85 leading-relaxed">
-                      <strong className="text-amber-300">{t("discover.updatesHelp")}</strong>{" "}
-                      {t("drawer.updateWarning")}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                      <div className="text-[11px] text-amber-200/85 leading-relaxed">
+                        <strong className="text-amber-300">{t("discover.updatesHelp")}</strong>{" "}
+                        {t("drawer.updateWarning")}
+                      </div>
                     </div>
+                    {updates.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleApplyAllUpdates}
+                        disabled={updatingAll || applyingUpdate !== null || checkingUpdates}
+                        className="hc-btn-primary text-xs shrink-0 whitespace-nowrap"
+                        title={t("drawer.updateAll")}
+                      >
+                        {updatingAll ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        {updatingAll && updateProgress
+                          ? t("drawer.updatingAllProgress", {
+                              done: updateProgress.done,
+                              total: updateProgress.total,
+                            })
+                          : t("drawer.updateAllCount", { count: updates.length })}
+                      </button>
+                    )}
                   </div>
 
                   {updateWarnings.map((warning) => (
@@ -587,7 +666,7 @@ export function InstanceDetailDrawer({
                         </div>
                         <button
                           onClick={() => handleApplyUpdate(update)}
-                          disabled={busy}
+                          disabled={busy || updatingAll}
                           className="hc-btn-secondary text-xs shrink-0 hover:border-emerald-500/40"
                         >
                           {busy ? (
@@ -595,7 +674,7 @@ export function InstanceDetailDrawer({
                           ) : (
                             <ArrowRight className="w-3.5 h-3.5" />
                           )}
-                          {t("drawer.updateAll")}
+                          {t("drawer.applyUpdate")}
                         </button>
                       </div>
                     );

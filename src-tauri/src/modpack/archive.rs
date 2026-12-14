@@ -43,6 +43,7 @@ pub struct ImportProgressEvent {
 #[derive(Clone)]
 pub struct ProgressReporter {
     app: Option<AppHandle>,
+    sink: Option<Arc<Mutex<Option<ImportProgressEvent>>>>,
     bytes_downloaded: Arc<AtomicU64>,
     last_throttled_emit: Arc<Mutex<Instant>>,
 }
@@ -51,6 +52,18 @@ impl ProgressReporter {
     pub fn new(app: Option<AppHandle>) -> Self {
         Self {
             app,
+            sink: None,
+            bytes_downloaded: Arc::new(AtomicU64::new(0)),
+            last_throttled_emit: Arc::new(Mutex::new(
+                Instant::now() - Duration::from_secs(1),
+            )),
+        }
+    }
+
+    pub fn with_sink(sink: Arc<Mutex<Option<ImportProgressEvent>>>) -> Self {
+        Self {
+            app: None,
+            sink: Some(sink),
             bytes_downloaded: Arc::new(AtomicU64::new(0)),
             last_throttled_emit: Arc::new(Mutex::new(
                 Instant::now() - Duration::from_secs(1),
@@ -67,14 +80,22 @@ impl ProgressReporter {
     }
 
     pub fn emit(&self, stage: &str, current: usize, total: usize, message: impl Into<String>) {
+        if self.app.is_none() && self.sink.is_none() {
+            return;
+        }
+        let payload = ImportProgressEvent {
+            stage: stage.to_string(),
+            current,
+            total,
+            message: message.into(),
+            bytes_downloaded: self.total_bytes(),
+        };
+        if let Some(ref sink) = self.sink {
+            if let Ok(mut guard) = sink.lock() {
+                *guard = Some(payload.clone());
+            }
+        }
         if let Some(ref app) = self.app {
-            let payload = ImportProgressEvent {
-                stage: stage.to_string(),
-                current,
-                total,
-                message: message.into(),
-                bytes_downloaded: self.total_bytes(),
-            };
             let _ = app.emit("import-progress", payload);
         }
     }
@@ -86,7 +107,7 @@ impl ProgressReporter {
         total: usize,
         message: impl Into<String>,
     ) {
-        if self.app.is_none() {
+        if self.app.is_none() && self.sink.is_none() {
             return;
         }
         let should_emit = {

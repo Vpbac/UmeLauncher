@@ -406,9 +406,15 @@ export function InstanceDetailDrawer({
     setUpdatingPack(true);
     setPackProgressMsg("Đang tải bản Modpack mới...");
     const unlisten = await api.listenEvent<{ message?: string; current?: number; total?: number }>(
-      "modpack-import-progress",
+      "import-progress",
       (ev) => {
-        if (ev?.message) setPackProgressMsg(ev.message);
+        if (ev?.message) {
+          const suffix =
+            typeof ev.total === "number" && ev.total > 0
+              ? ` (${ev.current ?? 0}/${ev.total})`
+              : "";
+          setPackProgressMsg(`${ev.message}${suffix}`);
+        }
       }
     );
     try {
@@ -454,10 +460,16 @@ export function InstanceDetailDrawer({
 
     setUpdatingPack(true);
     setPackProgressMsg("Đang đọc và cập nhật từ file Modpack...");
-    const unlisten = await api.listenEvent<{ message?: string }>(
-      "modpack-import-progress",
+    const unlisten = await api.listenEvent<{ message?: string; current?: number; total?: number }>(
+      "import-progress",
       (ev) => {
-        if (ev?.message) setPackProgressMsg(ev.message);
+        if (ev?.message) {
+          const suffix =
+            typeof ev.total === "number" && ev.total > 0
+              ? ` (${ev.current ?? 0}/${ev.total})`
+              : "";
+          setPackProgressMsg(`${ev.message}${suffix}`);
+        }
       }
     );
     try {

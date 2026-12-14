@@ -70,7 +70,7 @@ struct LaunchWarningEvent {
 
 /// Full offline Minecraft launch pipeline (Vanilla, Fabric, Quilt, Forge, NeoForge).
 pub async fn launch_instance_impl(
-    app: AppHandle,
+    app: Option<AppHandle>,
     state: &AppState,
     instance_id: &str,
     account_id: Option<String>,
@@ -112,7 +112,7 @@ pub async fn launch_instance_impl(
 }
 
 async fn launch_instance_inner(
-    app: AppHandle,
+    app: Option<AppHandle>,
     state: &AppState,
     instance_id: &str,
     account_id: Option<String>,
@@ -190,13 +190,15 @@ async fn launch_instance_inner(
                 "Đã tự động sửa {} gói tài nguyên/shader đặt nhầm trong mods/ và khôi phục UI gốc của modpack.",
                 repairs.len()
             );
-            let _ = app.emit(
-                "launch-warning",
-                LaunchWarningEvent {
-                    instance_id: instance_id.to_string(),
-                    message: summary,
-                },
-            );
+            if let Some(ref app) = app {
+                let _ = app.emit(
+                    "launch-warning",
+                    LaunchWarningEvent {
+                        instance_id: instance_id.to_string(),
+                        message: summary,
+                    },
+                );
+            }
         }
     }
 
@@ -302,13 +304,15 @@ async fn launch_instance_inner(
     {
         let msg = "Vanilla không hỗ trợ CustomSkinLoader — skin cục bộ chỉ áp dụng trong game với Fabric, Forge, NeoForge hoặc Quilt.".to_string();
         append_and_emit_log(&app, &state.instance_logs, instance_id, "WARN", format!("[Skins] {}", msg)).await;
-        let _ = app.emit(
-            "launch-warning",
-            LaunchWarningEvent {
-                instance_id: instance_id.to_string(),
-                message: msg,
-            },
-        );
+        if let Some(ref app) = app {
+            let _ = app.emit(
+                "launch-warning",
+                LaunchWarningEvent {
+                    instance_id: instance_id.to_string(),
+                    message: msg,
+                },
+            );
+        }
     }
 
     let versions_dir = state.storage.versions_dir();
@@ -325,7 +329,7 @@ async fn launch_instance_inner(
     let required_java = recommended_java_major_for_mc(&instance.mc_version);
 
     let (java_path, actual_java_major) = resolve_java_path(
-        Some(&app),
+        app.as_ref(),
         state,
         &instance,
         &settings,
@@ -363,7 +367,7 @@ async fn launch_instance_inner(
 
     if let Some(client_dl) = manifest.downloads.as_ref().and_then(|d| d.client.as_ref()) {
         download_files_parallel(
-            Some(&app),
+            app.as_ref(),
             &state.http_client,
             vec![DownloadTask {
                 url: client_dl.url.clone(),
@@ -400,7 +404,7 @@ async fn launch_instance_inner(
             .await;
 
             let loader_manifest = ensure_forge_or_neoforge_installed(
-                Some(&app),
+                app.as_ref(),
                 &state.http_client,
                 instance.loader,
                 &instance.mc_version,
@@ -500,7 +504,7 @@ async fn launch_instance_inner(
     .await;
 
     download_files_parallel(
-        Some(&app),
+        app.as_ref(),
         &state.http_client,
         core_tasks,
         settings.concurrent_downloads,
@@ -523,7 +527,7 @@ async fn launch_instance_inner(
             .join(format!("{}.json", asset_info.id));
 
         download_files_parallel(
-            Some(&app),
+            app.as_ref(),
             &state.http_client,
             vec![DownloadTask {
                 url: asset_info.url.clone(),
@@ -572,7 +576,7 @@ async fn launch_instance_inner(
         .await;
 
         download_files_parallel(
-            Some(&app),
+            app.as_ref(),
             &state.http_client,
             asset_tasks,
             settings.concurrent_downloads,
@@ -616,13 +620,15 @@ async fn launch_instance_inner(
             warn_msg.clone(),
         )
         .await;
-        let _ = app.emit(
-            "launch-warning",
-            LaunchWarningEvent {
-                instance_id: instance_id.to_string(),
-                message: warn_msg,
-            },
-        );
+        if let Some(ref app) = app {
+            let _ = app.emit(
+                "launch-warning",
+                LaunchWarningEvent {
+                    instance_id: instance_id.to_string(),
+                    message: warn_msg,
+                },
+            );
+        }
     }
 
     let use_agent = instance.use_hypercraft_agent && settings.enable_hypercraft_agent;
@@ -835,7 +841,7 @@ async fn launch_instance_inner(
     // 11c. Optionally minimize the launcher while playing. This gives the game the WebView's
     // CPU/GPU time and lets Windows trim the launcher's working set.
     if settings.close_launcher_on_launch {
-        if let Some(window) = app.get_webview_window("main") {
+        if let Some(window) = app.as_ref().and_then(|a| a.get_webview_window("main")) {
             if let Err(err) = window.minimize() {
                 append_and_emit_log(
                     &app,
@@ -866,13 +872,15 @@ async fn launch_instance_inner(
                 if let Some(idx) = line.find(TELEMETRY_PREFIX) {
                     let json_str = &line[idx + TELEMETRY_PREFIX.len()..];
                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
-                        let _ = app_out.emit(
-                            "game-telemetry",
-                            GameTelemetryEvent {
-                                instance_id: id_out.clone(),
-                                telemetry: val,
-                            },
-                        );
+                        if let Some(ref a) = app_out {
+                            let _ = a.emit(
+                                "game-telemetry",
+                                GameTelemetryEvent {
+                                    instance_id: id_out.clone(),
+                                    telemetry: val,
+                                },
+                            );
+                        }
                     }
                     continue;
                 }
@@ -953,15 +961,17 @@ async fn launch_instance_inner(
             )
             .await;
 
-            let _ = app_wait.emit(
-                "game-exit",
-                GameExitEvent {
-                    instance_id: id_wait,
-                    exit_code,
-                    success,
-                    reason,
-                },
-            );
+            if let Some(ref a) = app_wait {
+                let _ = a.emit(
+                    "game-exit",
+                    GameExitEvent {
+                        instance_id: id_wait,
+                        exit_code,
+                        success,
+                        reason,
+                    },
+                );
+            }
 
             // Reset Discord Rich Presence back to In Launcher unless another instance is still
             // running (multiple game sessions are supported at the same time).
@@ -973,7 +983,7 @@ async fn launch_instance_inner(
 
             // Bring the launcher back if we auto-minimized it for the session.
             if restore_window {
-                if let Some(window) = app_wait.get_webview_window("main") {
+                if let Some(window) = app_wait.as_ref().and_then(|a| a.get_webview_window("main")) {
                     let _ = window.unminimize();
                     let _ = window.set_focus();
                 }
@@ -1383,19 +1393,18 @@ async fn resolve_java_path(
     }
 
     // 4. Exact major missing — auto-download Adoptium Temurin JDK of `required_major`
-    if let Some(handle) = app {
-        append_and_emit_log(
-            handle,
-            &state.instance_logs,
-            instance_id,
-            "INFO",
-            format!(
-                "Java {} is required for Minecraft {} and not installed — auto-downloading Adoptium Temurin JDK {}...",
-                required_major, instance.mc_version, required_major
-            ),
-        )
-        .await;
-    }
+    let app_owned = app.cloned();
+    append_and_emit_log(
+        &app_owned,
+        &state.instance_logs,
+        instance_id,
+        "INFO",
+        format!(
+            "Java {} is required for Minecraft {} and not installed — auto-downloading Adoptium Temurin JDK {}...",
+            required_major, instance.mc_version, required_major
+        ),
+    )
+    .await;
 
     let installed = install_adoptium_java_impl(
         app,
@@ -1612,7 +1621,7 @@ fn infer_log_level(line: &str) -> &'static str {
 }
 
 async fn append_and_emit_log(
-    app: &AppHandle,
+    app: &Option<AppHandle>,
     logs_mutex: &Arc<tokio::sync::Mutex<HashMap<String, Vec<LogEntry>>>>,
     instance_id: &str,
     level: &str,
@@ -1634,13 +1643,15 @@ async fn append_and_emit_log(
         }
     }
 
-    let _ = app.emit(
-        "game-log",
-        GameLogEvent {
-            instance_id: instance_id.to_string(),
-            entry,
-        },
-    );
+    if let Some(ref a) = app {
+        let _ = a.emit(
+            "game-log",
+            GameLogEvent {
+                instance_id: instance_id.to_string(),
+                entry,
+            },
+        );
+    }
 }
 
 #[cfg(test)]

@@ -42,7 +42,7 @@ pub async fn launch_instance(
     instance_id: String,
     account_id: Option<String>,
 ) -> Result<LaunchResult, String> {
-    launcher::launch_instance_impl(app, &state, &instance_id, account_id)
+    launcher::launch_instance_impl(Some(app), &state, &instance_id, account_id)
         .await
         .map_err(|e| e.to_string())
 }

@@ -606,7 +606,12 @@ pub async fn update_instance_modpack_online(
                 .and_then(|s| s.to_str())
                 .unwrap_or("pack.mrpack")
                 .to_string();
-            let pack_path = dl_dir.join(format!("mr-{}-{}", chosen.id, safe_fname));
+            let pack_path = dl_dir.join(format!(
+                "mr-{}-{}-{}",
+                chosen.id,
+                uuid::Uuid::new_v4().simple(),
+                safe_fname
+            ));
 
             progress.emit(
                 "downloading",
@@ -661,7 +666,13 @@ pub async fn update_instance_modpack_online(
                 resolve_curseforge_modpack_download(storage, client, numeric_pid, requested_fid)
                     .await?;
 
-            let pack_path = dl_dir.join(format!("cf-{}-{}-{}", numeric_pid, file_id, file_name));
+            let pack_path = dl_dir.join(format!(
+                "cf-{}-{}-{}-{}",
+                numeric_pid,
+                file_id,
+                uuid::Uuid::new_v4().simple(),
+                file_name
+            ));
             progress.emit(
                 "downloading",
                 0,
@@ -872,13 +883,20 @@ async fn update_instance_modpack_from_file_inner(
         "Đang đồng bộ mod và giữ nguyên saves / cấu hình người dùng...".to_string(),
     );
 
-    // 2. Sync staging -> target while preserving user saves/options/minimap and backing up old mods
-    let sync_result = sync_staging_to_target_instance(&staging_dir, &target_dir);
+    // 2. Sync staging -> target on a blocking thread (instant rename on same drive)
+    //    while preserving user saves/options/minimap and backing up old mods
+    let staging_dir_clone = staging_dir.clone();
+    let target_dir_clone = target_dir.clone();
+    let sync_result = tokio::task::spawn_blocking(move || {
+        sync_staging_to_target_instance(&staging_dir_clone, &target_dir_clone)
+    })
+    .await
+    .map_err(|e| anyhow!("Lỗi luồng đồng bộ modpack: {}", e))?;
 
     // Always clean up staging instance from storage and disk
     let _ = storage.delete_instance(&staging_id);
 
-    let (backup_path, overrides_applied) = sync_result?;
+    let (backup_path, overrides_applied, sync_warnings) = sync_result?;
 
     // 3. Update target instance metadata (MC version, loader, loader_version, modpack version)
     let (platform, project_id, file_id, version_override) = match linked_meta {
@@ -907,18 +925,63 @@ async fn update_instance_modpack_from_file_inner(
 
     progress.emit("done", 1, 1, "Cập nhật Modpack hoàn tất!".to_string());
 
+    let mut all_warnings = imported.warnings;
+    all_warnings.extend(sync_warnings);
+
     Ok(ModpackUpdateApplyResult {
         instance: updated_instance,
         mods_installed: imported.mods_installed,
         mods_failed: 0,
         overrides_applied,
         backup_path: backup_path.map(|p| p.to_string_lossy().to_string()),
-        warnings: imported.warnings,
+        warnings: all_warnings,
     })
 }
 
-/// Copies `src` directory recursively into `dst`, overwriting existing files.
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize> {
+/// Retries a filesystem operation briefly to survive transient Windows Defender / indexer locks (os error 32).
+fn retry_fs_op<T, F>(mut op: F) -> std::io::Result<T>
+where
+    F: FnMut() -> std::io::Result<T>,
+{
+    let mut last_err = None;
+    for attempt in 0..8 {
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                let raw = e.raw_os_error();
+                let is_transient = matches!(raw, Some(32) | Some(33) | Some(5));
+                last_err = Some(e);
+                if !is_transient || attempt == 7 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250 * (attempt as u64 + 1)));
+            }
+        }
+    }
+    Err(last_err.unwrap())
+}
+
+/// Returns `true` if `a` and `b` both exist as files with identical size and SHA-1 hash.
+fn files_are_identical(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else {
+        return false;
+    };
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return false;
+    }
+    match (archive::compute_file_sha1(a), archive::compute_file_sha1(b)) {
+        (Ok(ha), Ok(hb)) => ha == hb,
+        _ => false,
+    }
+}
+
+/// Copies `src` directory recursively into `dst`, skipping identical files and retrying transient locks.
+/// When `soft_warnings` is `Some`, locked files are logged as warnings instead of aborting the update.
+fn copy_dir_recursive(
+    src: &Path,
+    dst: &Path,
+    mut soft_warnings: Option<&mut Vec<String>>,
+) -> Result<usize> {
     let mut copied = 0usize;
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -926,13 +989,29 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize> {
         let from = entry.path();
         let to = dst.join(entry.file_name());
         if from.is_dir() {
-            copied += copy_dir_recursive(&from, &to)?;
+            copied += copy_dir_recursive(&from, &to, soft_warnings.as_deref_mut())?;
         } else if from.is_file() {
+            if files_are_identical(&from, &to) {
+                continue;
+            }
             if let Some(parent) = to.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::copy(&from, &to)?;
-            copied += 1;
+            match retry_fs_op(|| fs::copy(&from, &to)) {
+                Ok(_) => copied += 1,
+                Err(err) => {
+                    if let Some(ref mut warns) = soft_warnings {
+                        warns.push(format!(
+                            "Bỏ qua file đang bị khóa {}: {}",
+                            to.display(),
+                            err
+                        ));
+                    } else {
+                        return Err(err)
+                            .with_context(|| format!("Không ghi được file {}", to.display()));
+                    }
+                }
+            }
         }
     }
     Ok(copied)
@@ -940,35 +1019,75 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize> {
 
 /// Synchronizes a freshly imported staging modpack directory into an existing target instance:
 /// - Backs up `<target>/mods` to `<target>/.ume-modpack-backup/mods`
-/// - Replaces `<target>/mods` with `<staging>/mods`
+/// - Syncs `<target>/mods` file-by-file (skipping unchanged JARs; immune to Windows Explorer folder locks)
 /// - Copies all other pack files/overrides while strictly preserving user data (`saves`, `options.txt`, etc.)
 pub fn sync_staging_to_target_instance(
     staging_dir: &Path,
     target_dir: &Path,
-) -> Result<(Option<PathBuf>, usize)> {
+) -> Result<(Option<PathBuf>, usize, Vec<String>)> {
     let target_mods = target_dir.join("mods");
     let staging_mods = staging_dir.join("mods");
     let backup_root = target_dir.join(".ume-modpack-backup");
     let backup_mods = backup_root.join("mods");
+    let mut warnings = Vec::new();
 
-    // 1. Backup existing mods folder (keep latest backup so disk space stays bounded)
+    // 1. Backup existing mods folder (copy file-by-file so open Explorer handles never fail with os error 32)
     let backup_created = if target_mods.is_dir() {
+        fs::create_dir_all(&backup_root)?;
         if backup_mods.exists() {
-            let _ = fs::remove_dir_all(&backup_mods);
+            let _ = retry_fs_op(|| fs::remove_dir_all(&backup_mods));
         }
-        copy_dir_recursive(&target_mods, &backup_mods)?;
+        copy_dir_recursive(&target_mods, &backup_mods, Some(&mut warnings))?;
         Some(backup_mods)
     } else {
         None
     };
 
-    // 2. Replace target/mods with staging/mods cleanly so removed mods from old pack don't linger
+    // 2. Sync staging/mods -> target/mods file-by-file (never deletes/renames the mods directory handle itself)
     if staging_mods.is_dir() {
-        if target_mods.exists() {
-            fs::remove_dir_all(&target_mods)
-                .with_context(|| format!("Không xóa được thư mục mods cũ: {}", target_mods.display()))?;
+        fs::create_dir_all(&target_mods)?;
+
+        // Collect all entry names present in staging/mods
+        let mut staging_names = std::collections::HashSet::new();
+        for entry in fs::read_dir(&staging_mods)? {
+            let entry = entry?;
+            staging_names.insert(entry.file_name());
         }
-        copy_dir_recursive(&staging_mods, &target_mods)?;
+
+        // Remove stale files/dirs in target/mods that are no longer in the new modpack
+        for entry in fs::read_dir(&target_mods)? {
+            let entry = entry?;
+            if !staging_names.contains(&entry.file_name()) {
+                let path = entry.path();
+                if path.is_dir() {
+                    let _ = retry_fs_op(|| fs::remove_dir_all(&path));
+                } else {
+                    retry_fs_op(|| fs::remove_file(&path))
+                        .with_context(|| format!("Không xóa được mod cũ {}", path.display()))?;
+                }
+            }
+        }
+
+        // Move or copy every changed file from staging/mods into target/mods
+        for entry in fs::read_dir(&staging_mods)? {
+            let entry = entry?;
+            let from = entry.path();
+            let to = target_mods.join(entry.file_name());
+            if from.is_dir() {
+                copy_dir_recursive(&from, &to, Some(&mut warnings))?;
+            } else if from.is_file() {
+                if files_are_identical(&from, &to) {
+                    continue;
+                }
+                if to.exists() {
+                    let _ = retry_fs_op(|| fs::remove_file(&to));
+                }
+                if retry_fs_op(|| fs::rename(&from, &to)).is_err() {
+                    retry_fs_op(|| fs::copy(&from, &to))
+                        .with_context(|| format!("Không cập nhật được mod {}", to.display()))?;
+                }
+            }
+        }
     }
 
     // 3. Merge pack overrides (config, defaultconfigs, kubejs, scripts, resourcepacks, shaderpacks...)
@@ -987,15 +1106,24 @@ pub fn sync_staging_to_target_instance(
             let from = entry.path();
             let to = target_dir.join(&fname);
             if from.is_dir() {
-                overrides_applied += copy_dir_recursive(&from, &to)?;
+                overrides_applied += copy_dir_recursive(&from, &to, Some(&mut warnings))?;
             } else if from.is_file() {
-                fs::copy(&from, &to)?;
-                overrides_applied += 1;
+                if files_are_identical(&from, &to) {
+                    continue;
+                }
+                match retry_fs_op(|| fs::copy(&from, &to)) {
+                    Ok(_) => overrides_applied += 1,
+                    Err(err) => warnings.push(format!(
+                        "Bỏ qua file đang bị khóa {}: {}",
+                        to.display(),
+                        err
+                    )),
+                }
             }
         }
     }
 
-    Ok((backup_created, overrides_applied))
+    Ok((backup_created, overrides_applied, warnings))
 }
 
 #[cfg(test)]
@@ -1052,7 +1180,8 @@ mod tests {
         fs::write(staging.join("config/pack.toml"), b"updated=true").unwrap();
         fs::write(staging.join("options.txt"), b"fov:70").unwrap();
 
-        let (backup, overrides) = sync_staging_to_target_instance(&staging, &target).unwrap();
+        let (backup, overrides, warnings) = sync_staging_to_target_instance(&staging, &target).unwrap();
+        assert!(warnings.is_empty());
 
         // Mods swapped cleanly
         assert!(!target.join("mods/old-dropped.jar").exists());

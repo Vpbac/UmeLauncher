@@ -321,6 +321,9 @@ pub async fn update_instance_modpack_online(
     instance_id: String,
     version_id: Option<String>,
 ) -> Result<crate::models::ModpackUpdateApplyResult, String> {
+    if state.running_processes.lock().await.contains_key(&instance_id) {
+        return Err("Instance đang chạy — hãy tắt Minecraft trước khi cập nhật Modpack.".to_string());
+    }
     let progress = archive::ProgressReporter::new(Some(app));
     pack_updater::update_instance_modpack_online(
         &state.storage,
@@ -340,6 +343,9 @@ pub async fn update_instance_modpack_from_file(
     instance_id: String,
     file_path: String,
 ) -> Result<crate::models::ModpackUpdateApplyResult, String> {
+    if state.running_processes.lock().await.contains_key(&instance_id) {
+        return Err("Instance đang chạy — hãy tắt Minecraft trước khi cập nhật Modpack.".to_string());
+    }
     let progress = archive::ProgressReporter::new(Some(app));
     let path = PathBuf::from(&file_path);
     pack_updater::update_instance_modpack_from_file(

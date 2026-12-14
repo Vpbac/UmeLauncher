@@ -103,6 +103,11 @@ function getStageMeta(stage: ImportProgressStage): {
         label: "Complete",
         badgeClass: "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40",
       };
+    default:
+      return {
+        label: stage ? String(stage).charAt(0).toUpperCase() + String(stage).slice(1) : "Processing",
+        badgeClass: "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30",
+      };
   }
 }
 

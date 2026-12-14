@@ -1,0 +1,8 @@
+Manifest-Version: 1.0
+Premain-Class: dev.hypercraft.agent.HyperCraftAgent
+Agent-Class: dev.hypercraft.agent.HyperCraftAgent
+Can-Redefine-Classes: false
+Can-Retransform-Classes: false
+Implementation-Title: UmeLauncher Performance & Telemetry Agent
+Implementation-Vendor: VPBAC
+Implementation-Version: 1.0.0

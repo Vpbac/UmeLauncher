@@ -607,6 +607,9 @@ impl Storage {
             fullscreen: false,
             modpack_source: None,
             modpack_version: None,
+            modpack_platform: None,
+            modpack_project_id: None,
+            modpack_file_id: None,
             play_time_seconds: 0,
             created_at: Utc::now().to_rfc3339(),
             last_played_at: None,
@@ -677,6 +680,54 @@ impl Storage {
         }
         if let Some(fullscreen) = req.fullscreen {
             inst.fullscreen = fullscreen;
+        }
+
+        let updated = inst.clone();
+        self.save_json(&self.instances_path(), &*instances)?;
+        Ok(updated)
+    }
+
+    pub fn update_instance_modpack_metadata(
+        &self,
+        instance_id: &str,
+        mc_version: Option<String>,
+        loader: Option<crate::models::ModLoader>,
+        loader_version: Option<Option<String>>,
+        modpack_source: Option<String>,
+        modpack_version: Option<String>,
+        modpack_platform: Option<String>,
+        modpack_project_id: Option<String>,
+        modpack_file_id: Option<String>,
+    ) -> Result<Instance> {
+        let mut instances = self.instances.lock().unwrap();
+        let inst = instances
+            .iter_mut()
+            .find(|i| i.id == instance_id)
+            .with_context(|| format!("Instance not found: {}", instance_id))?;
+
+        if let Some(mc) = mc_version {
+            inst.mc_version = mc;
+        }
+        if let Some(ld) = loader {
+            inst.loader = ld;
+        }
+        if let Some(lv) = loader_version {
+            inst.loader_version = lv;
+        }
+        if let Some(src) = modpack_source {
+            inst.modpack_source = Some(src);
+        }
+        if let Some(ver) = modpack_version {
+            inst.modpack_version = Some(ver);
+        }
+        if let Some(plat) = modpack_platform {
+            inst.modpack_platform = Some(plat);
+        }
+        if let Some(pid) = modpack_project_id {
+            inst.modpack_project_id = Some(pid);
+        }
+        if let Some(fid) = modpack_file_id {
+            inst.modpack_file_id = Some(fid);
         }
 
         let updated = inst.clone();

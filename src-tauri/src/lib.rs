@@ -417,6 +417,10 @@ pub fn run() {
             modpack::list_instance_worlds,
             modpack::check_mod_updates,
             modpack::apply_mod_update,
+            modpack::link_instance_modpack,
+            modpack::check_modpack_update,
+            modpack::update_instance_modpack_online,
+            modpack::update_instance_modpack_from_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running UmeLauncher");

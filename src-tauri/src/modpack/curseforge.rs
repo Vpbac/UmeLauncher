@@ -784,7 +784,23 @@ pub async fn install_curseforge_modpack(
         );
     }
 
-    archive::import_modpack_archive(storage, client, &pack_path, instance_name, progress).await
+    let mut imported =
+        archive::import_modpack_archive(storage, client, &pack_path, instance_name, progress)
+            .await?;
+    if let Ok(updated) = storage.update_instance_modpack_metadata(
+        &imported.instance.id,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("curseforge".to_string()),
+        Some(project_id.to_string()),
+        Some(resolved.file_id.to_string()),
+    ) {
+        imported.instance = updated;
+    }
+    Ok(imported)
 }
 
 #[cfg(test)]

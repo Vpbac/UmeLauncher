@@ -373,7 +373,21 @@ pub async fn install_modrinth_modpack(
 
     let _ = fs::remove_file(&temp_path);
 
-    result
+    let mut imported = result?;
+    if let Ok(updated) = storage.update_instance_modpack_metadata(
+        &imported.instance.id,
+        None,
+        None,
+        None,
+        None,
+        Some(version.version_number.clone()),
+        Some("modrinth".to_string()),
+        Some(project_id.to_string()),
+        Some(version.id.clone()),
+    ) {
+        imported.instance = updated;
+    }
+    Ok(imported)
 }
 
 /// Picks the best version from a Modrinth version list (preferring `release`, then first available).

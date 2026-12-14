@@ -2,6 +2,7 @@ pub mod archive;
 pub mod curseforge;
 pub mod modrinth;
 pub mod mods;
+pub mod pack_updater;
 pub mod updates;
 
 pub use archive::repair_instance_assets;
@@ -287,6 +288,66 @@ pub async fn apply_mod_update(
         &new_filename,
         download_urls,
         sha1,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn link_instance_modpack(
+    state: State<'_, AppState>,
+    instance_id: String,
+    input: String,
+) -> Result<crate::models::Instance, String> {
+    pack_updater::link_instance_modpack(&state.storage, &state.http_client, &instance_id, &input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_modpack_update(
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> Result<crate::models::ModpackUpdateCheckResult, String> {
+    pack_updater::check_modpack_update(&state.storage, &state.http_client, &instance_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_instance_modpack_online(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instance_id: String,
+    version_id: Option<String>,
+) -> Result<crate::models::ModpackUpdateApplyResult, String> {
+    let progress = archive::ProgressReporter::new(Some(app));
+    pack_updater::update_instance_modpack_online(
+        &state.storage,
+        &state.http_client,
+        &instance_id,
+        version_id,
+        progress,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_instance_modpack_from_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instance_id: String,
+    file_path: String,
+) -> Result<crate::models::ModpackUpdateApplyResult, String> {
+    let progress = archive::ProgressReporter::new(Some(app));
+    let path = PathBuf::from(&file_path);
+    pack_updater::update_instance_modpack_from_file(
+        &state.storage,
+        &state.http_client,
+        &instance_id,
+        &path,
+        progress,
     )
     .await
     .map_err(|e| e.to_string())

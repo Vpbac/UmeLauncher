@@ -76,6 +76,9 @@ export interface Instance {
   fullscreen: boolean;
   modpackSource: string | null;
   modpackVersion: string | null;
+  modpackPlatform?: string | null;
+  modpackProjectId?: string | null;
+  modpackFileId?: string | null;
   playTimeSeconds: number;
   createdAt: string;
   lastPlayedAt: string | null;
@@ -291,6 +294,39 @@ export interface ModUpdateInfo {
 export interface ModUpdateCheckResult {
   updates: ModUpdateInfo[];
   checked: number;
+  warnings: string[];
+}
+
+export interface ModpackVersionOption {
+  versionId: string;
+  versionName: string;
+  fileName: string | null;
+  mcVersions: string[];
+  loaders: string[];
+  publishedAt: string | null;
+  releaseType: string;
+}
+
+export interface ModpackUpdateCheckResult {
+  linked: boolean;
+  platform: string | null;
+  projectId: string | null;
+  modpackName: string | null;
+  currentVersion: string | null;
+  currentFileId: string | null;
+  latestVersion: string | null;
+  latestFileId: string | null;
+  hasUpdate: boolean;
+  availableVersions: ModpackVersionOption[];
+  warning: string | null;
+}
+
+export interface ModpackUpdateApplyResult {
+  instance: Instance;
+  modsInstalled: number;
+  modsFailed: number;
+  overridesApplied: number;
+  backupPath: string | null;
   warnings: string[];
 }
 

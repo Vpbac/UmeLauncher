@@ -118,6 +118,12 @@ pub struct Instance {
     pub fullscreen: bool,
     pub modpack_source: Option<String>,
     pub modpack_version: Option<String>,
+    #[serde(default)]
+    pub modpack_platform: Option<String>,
+    #[serde(default)]
+    pub modpack_project_id: Option<String>,
+    #[serde(default)]
+    pub modpack_file_id: Option<String>,
     pub play_time_seconds: u64,
     pub created_at: String,
     pub last_played_at: Option<String>,
@@ -438,6 +444,45 @@ pub struct ModUpdateInfo {
 pub struct ModUpdateCheckResult {
     pub updates: Vec<ModUpdateInfo>,
     pub checked: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModpackVersionOption {
+    pub version_id: String,
+    pub version_name: String,
+    pub file_name: Option<String>,
+    pub mc_versions: Vec<String>,
+    pub loaders: Vec<String>,
+    pub published_at: Option<String>,
+    pub release_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModpackUpdateCheckResult {
+    pub linked: bool,
+    pub platform: Option<String>,
+    pub project_id: Option<String>,
+    pub modpack_name: Option<String>,
+    pub current_version: Option<String>,
+    pub current_file_id: Option<String>,
+    pub latest_version: Option<String>,
+    pub latest_file_id: Option<String>,
+    pub has_update: bool,
+    pub available_versions: Vec<ModpackVersionOption>,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModpackUpdateApplyResult {
+    pub instance: Instance,
+    pub mods_installed: usize,
+    pub mods_failed: usize,
+    pub overrides_applied: usize,
+    pub backup_path: Option<String>,
     pub warnings: Vec<String>,
 }
 

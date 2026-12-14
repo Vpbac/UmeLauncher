@@ -20,12 +20,16 @@ import {
   ArrowRight,
   ShieldAlert,
   Download,
+  Link2,
+  Upload,
+  CheckCircle2,
 } from "lucide-react";
 import type {
   GcProfile,
   InstalledMod,
   Instance,
   LogEntry,
+  ModpackUpdateCheckResult,
   ModUpdateInfo,
   SystemSpecs,
   UpdateInstanceRequest,
@@ -97,6 +101,15 @@ export function InstanceDetailDrawer({
   } | null>(null);
   const [updatesChecked, setUpdatesChecked] = useState(false);
 
+  // Modpack-level update state
+  const [packCheck, setPackCheck] = useState<ModpackUpdateCheckResult | null>(null);
+  const [checkingPack, setCheckingPack] = useState(false);
+  const [packLinkInput, setPackLinkInput] = useState("");
+  const [linkingPack, setLinkingPack] = useState(false);
+  const [selectedPackVersionId, setSelectedPackVersionId] = useState<string>("");
+  const [updatingPack, setUpdatingPack] = useState(false);
+  const [packProgressMsg, setPackProgressMsg] = useState<string>("");
+
   // Settings form state
   const [editName, setEditName] = useState("");
   const [minMem, setMinMem] = useState(512);
@@ -157,6 +170,10 @@ export function InstanceDetailDrawer({
     setApplyingUpdate(null);
     setUpdatingAll(false);
     setUpdateProgress(null);
+    setPackCheck(null);
+    setPackLinkInput("");
+    setSelectedPackVersionId("");
+    setPackProgressMsg("");
   }, [instance?.id]);
 
   useEffect(() => {
@@ -312,6 +329,156 @@ export function InstanceDetailDrawer({
         description: failures.join(" • "),
         variant: "warning",
       });
+    }
+  };
+
+  const handleCheckModpackUpdate = async () => {
+    setCheckingPack(true);
+    try {
+      const res = await api.checkModpackUpdate(instance.id);
+      setPackCheck(res);
+      if (res.availableVersions.length > 0) {
+        setSelectedPackVersionId(res.availableVersions[0].versionId);
+      }
+      if (!res.linked) {
+        notify("Chưa liên kết nguồn Modpack", {
+          description: res.warning ?? undefined,
+          variant: "warning",
+        });
+      } else if (res.hasUpdate && res.latestVersion) {
+        notify(t("drawer.modpackNewAvailable", { version: res.latestVersion }), {
+          variant: "info",
+        });
+      } else {
+        notify(t("drawer.modpackUpToDate"), { variant: "success" });
+      }
+    } catch (err) {
+      notify("Kiểm tra bản Modpack thất bại", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setCheckingPack(false);
+    }
+  };
+
+  const handleLinkModpack = async () => {
+    if (!packLinkInput.trim()) return;
+    setLinkingPack(true);
+    try {
+      const updated = await api.linkInstanceModpack(instance.id, packLinkInput.trim());
+      onUpdated(updated);
+      setPackLinkInput("");
+      notify("Đã liên kết nguồn Modpack", {
+        description: updated.modpackSource ?? undefined,
+        variant: "success",
+      });
+      // Automatically fetch available versions right after linking
+      const res = await api.checkModpackUpdate(updated.id);
+      setPackCheck(res);
+      if (res.availableVersions.length > 0) {
+        setSelectedPackVersionId(res.availableVersions[0].versionId);
+      }
+    } catch (err) {
+      notify("Không liên kết được Modpack", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setLinkingPack(false);
+    }
+  };
+
+  const handleUpdateModpackOnline = async () => {
+    if (updatingPack) return;
+    const chosen = packCheck?.availableVersions.find(
+      (v) => v.versionId === selectedPackVersionId
+    );
+    const verLabel = chosen?.versionName ?? packCheck?.latestVersion ?? "latest";
+    const confirmed = window.confirm(
+      `Cập nhật Modpack "${instance.name}" sang phiên bản ${verLabel}?\n\n` +
+        `• Bộ mod & config sẽ được đồng bộ đúng theo bản modpack mới.\n` +
+        `• Worlds (saves), options.txt, servers.dat, minimap được giữ nguyên.\n` +
+        `• Thư mục mods cũ được tự sao lưu vào .ume-modpack-backup.`
+    );
+    if (!confirmed) return;
+
+    setUpdatingPack(true);
+    setPackProgressMsg("Đang tải bản Modpack mới...");
+    const unlisten = await api.listenEvent<{ message?: string; current?: number; total?: number }>(
+      "modpack-import-progress",
+      (ev) => {
+        if (ev?.message) setPackProgressMsg(ev.message);
+      }
+    );
+    try {
+      const res = await api.updateInstanceModpackOnline(
+        instance.id,
+        selectedPackVersionId || null
+      );
+      onUpdated(res.instance);
+      await loadMods(res.instance.id);
+      setUpdates([]);
+      setUpdatesChecked(false);
+      notify("Cập nhật Modpack thành công", {
+        description: `Đã cài ${res.modsInstalled} mod (${res.overridesApplied} file config/override). Worlds & cấu hình được giữ nguyên.`,
+        variant: "success",
+      });
+      // Refresh version check state
+      const refreshed = await api.checkModpackUpdate(res.instance.id).catch(() => null);
+      if (refreshed) setPackCheck(refreshed);
+    } catch (err) {
+      notify("Cập nhật Modpack thất bại", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      unlisten();
+      setUpdatingPack(false);
+      setPackProgressMsg("");
+    }
+  };
+
+  const handleUpdateModpackFromFile = async () => {
+    if (updatingPack) return;
+    const filePath = await api.pickModpackFile();
+    if (!filePath) return;
+
+    const confirmed = window.confirm(
+      `Cập nhật Modpack "${instance.name}" từ file:\n${filePath}\n\n` +
+        `• Bộ mod & config sẽ được đồng bộ đúng theo file modpack mới.\n` +
+        `• Worlds (saves), options.txt, servers.dat, minimap được giữ nguyên.\n` +
+        `• Thư mục mods cũ được tự sao lưu vào .ume-modpack-backup.`
+    );
+    if (!confirmed) return;
+
+    setUpdatingPack(true);
+    setPackProgressMsg("Đang đọc và cập nhật từ file Modpack...");
+    const unlisten = await api.listenEvent<{ message?: string }>(
+      "modpack-import-progress",
+      (ev) => {
+        if (ev?.message) setPackProgressMsg(ev.message);
+      }
+    );
+    try {
+      const res = await api.updateInstanceModpackFromFile(instance.id, filePath);
+      onUpdated(res.instance);
+      await loadMods(res.instance.id);
+      setUpdates([]);
+      setUpdatesChecked(false);
+      notify("Cập nhật Modpack từ file thành công", {
+        description: `Đã cài ${res.modsInstalled} mod (${res.overridesApplied} file config/override).`,
+        variant: "success",
+      });
+    } catch (err) {
+      notify("Cập nhật Modpack từ file thất bại", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      unlisten();
+      setUpdatingPack(false);
+      setPackProgressMsg("");
     }
   };
 
@@ -511,6 +678,147 @@ export function InstanceDetailDrawer({
           {/* MODS TAB */}
           {activeTab === "mods" && (
             <div className="space-y-4">
+              {/* Modpack-Level Version Update Card */}
+              <div className="p-4 rounded-xl bg-gradient-to-r from-indigo-500/12 via-cyan-500/8 to-hyper-panel border border-indigo-500/30 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0">
+                      <Package className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-bold text-slate-100">
+                          {t("drawer.modpackUpdateTitle")}
+                        </span>
+                        {instance.modpackPlatform && (
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                            {instance.modpackPlatform}
+                          </span>
+                        )}
+                        {instance.modpackVersion && (
+                          <span className="text-[11px] font-mono text-cyan-300">
+                            v{instance.modpackVersion}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                        {t("drawer.modpackUpdateDesc")}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleCheckModpackUpdate}
+                      disabled={checkingPack || updatingPack}
+                      className="hc-btn-secondary text-xs"
+                    >
+                      {checkingPack ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      {t("drawer.modpackCheckBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleUpdateModpackFromFile}
+                      disabled={updatingPack}
+                      className="hc-btn-secondary text-xs"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      {t("drawer.modpackFromFileBtn")}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Link Input if instance is not yet linked to a CurseForge/Modrinth Project ID */}
+                {(!instance.modpackProjectId || (packCheck && !packCheck.linked)) && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <div className="relative flex-1">
+                      <Link2 className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
+                      <input
+                        type="text"
+                        value={packLinkInput}
+                        onChange={(e) => setPackLinkInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleLinkModpack();
+                        }}
+                        placeholder={t("drawer.modpackLinkPlaceholder")}
+                        className="hc-input pl-8 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleLinkModpack}
+                      disabled={linkingPack || !packLinkInput.trim()}
+                      className="hc-btn-primary text-xs shrink-0"
+                    >
+                      {linkingPack ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Link2 className="w-3.5 h-3.5" />
+                      )}
+                      {t("drawer.modpackLinkBtn")}
+                    </button>
+                  </div>
+                )}
+
+                {/* Available Modpack Versions Selector */}
+                {packCheck?.linked && packCheck.availableVersions.length > 0 && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1 border-t border-white/5">
+                    <div className="flex items-center gap-2 text-xs shrink-0">
+                      {packCheck.hasUpdate ? (
+                        <span className="text-emerald-300 font-semibold">
+                          {t("drawer.modpackNewAvailable", {
+                            version: packCheck.latestVersion ?? "",
+                          })}
+                        </span>
+                      ) : (
+                        <span className="text-slate-300 inline-flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                          {t("drawer.modpackUpToDate")}
+                        </span>
+                      )}
+                    </div>
+                    <select
+                      value={selectedPackVersionId}
+                      onChange={(e) => setSelectedPackVersionId(e.target.value)}
+                      disabled={updatingPack}
+                      className="hc-input text-xs flex-1 py-1.5"
+                    >
+                      {packCheck.availableVersions.map((ver) => (
+                        <option key={ver.versionId} value={ver.versionId}>
+                          {ver.versionName}
+                          {ver.mcVersions.length > 0 ? ` (MC ${ver.mcVersions.slice(0, 2).join(", ")})` : ""}
+                          {ver.releaseType !== "release" ? ` [${ver.releaseType}]` : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleUpdateModpackOnline}
+                      disabled={updatingPack || !selectedPackVersionId}
+                      className="hc-btn-primary text-xs shrink-0"
+                    >
+                      {updatingPack ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      {updatingPack ? t("drawer.modpackUpdating") : t("drawer.modpackApplyBtn")}
+                    </button>
+                  </div>
+                )}
+
+                {updatingPack && packProgressMsg && (
+                  <div className="text-xs text-cyan-300 flex items-center gap-2 pt-1">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span className="truncate">{packProgressMsg}</span>
+                  </div>
+                )}
+              </div>
+
               {/* Prominent 1-Click FPS Boost Pack Banner */}
               <div className="p-4 rounded-xl bg-gradient-to-r from-emerald-500/15 via-cyan-500/10 to-hyper-panel border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-3">

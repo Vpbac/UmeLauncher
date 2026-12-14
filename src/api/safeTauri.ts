@@ -20,6 +20,8 @@ import type {
   MicrosoftPollResult,
   ModLoader,
   ModpackImportResult,
+  ModpackUpdateApplyResult,
+  ModpackUpdateCheckResult,
   ModrinthSearchResponse,
   ModrinthVersion,
   ModUpdateCheckResult,
@@ -1005,6 +1007,44 @@ export const api = {
     });
     if (typeof selected === "string") return selected;
     return null;
+  },
+
+  async linkInstanceModpack(instanceId: string, input: string): Promise<Instance> {
+    if (isTauriRuntime()) return tauriApi.linkInstanceModpack(instanceId, input);
+    throw new Error("Tauri runtime required to link modpack.");
+  },
+
+  async checkModpackUpdate(instanceId: string): Promise<ModpackUpdateCheckResult> {
+    if (isTauriRuntime()) return tauriApi.checkModpackUpdate(instanceId);
+    return {
+      linked: false,
+      platform: null,
+      projectId: null,
+      modpackName: null,
+      currentVersion: null,
+      currentFileId: null,
+      latestVersion: null,
+      latestFileId: null,
+      hasUpdate: false,
+      availableVersions: [],
+      warning: null,
+    };
+  },
+
+  async updateInstanceModpackOnline(
+    instanceId: string,
+    versionId?: string | null
+  ): Promise<ModpackUpdateApplyResult> {
+    if (isTauriRuntime()) return tauriApi.updateInstanceModpackOnline(instanceId, versionId);
+    throw new Error("Tauri runtime required to update modpack.");
+  },
+
+  async updateInstanceModpackFromFile(
+    instanceId: string,
+    filePath: string
+  ): Promise<ModpackUpdateApplyResult> {
+    if (isTauriRuntime()) return tauriApi.updateInstanceModpackFromFile(instanceId, filePath);
+    throw new Error("Tauri runtime required to update modpack.");
   },
 
   async listenEvent<T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> {

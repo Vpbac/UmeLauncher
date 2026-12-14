@@ -17,6 +17,8 @@ import type {
   MicrosoftPollResult,
   ModLoader,
   ModpackImportResult,
+  ModpackUpdateApplyResult,
+  ModpackUpdateCheckResult,
   ModrinthSearchResponse,
   ModrinthVersion,
   ModUpdateCheckResult,
@@ -429,4 +431,37 @@ export function removeInstanceMod(
   filename: string
 ): Promise<void> {
   return invoke<void>("remove_instance_mod", { instanceId, filename });
+}
+
+export function linkInstanceModpack(
+  instanceId: string,
+  input: string
+): Promise<Instance> {
+  return invoke<Instance>("link_instance_modpack", { instanceId, input });
+}
+
+export function checkModpackUpdate(
+  instanceId: string
+): Promise<ModpackUpdateCheckResult> {
+  return invoke<ModpackUpdateCheckResult>("check_modpack_update", { instanceId });
+}
+
+export function updateInstanceModpackOnline(
+  instanceId: string,
+  versionId?: string | null
+): Promise<ModpackUpdateApplyResult> {
+  return invoke<ModpackUpdateApplyResult>("update_instance_modpack_online", {
+    instanceId,
+    versionId: versionId ?? null,
+  });
+}
+
+export function updateInstanceModpackFromFile(
+  instanceId: string,
+  filePath: string
+): Promise<ModpackUpdateApplyResult> {
+  return invoke<ModpackUpdateApplyResult>("update_instance_modpack_from_file", {
+    instanceId,
+    filePath,
+  });
 }

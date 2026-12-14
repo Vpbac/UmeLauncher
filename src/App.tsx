@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Gauge } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Loader2, Gauge, FileArchive } from "lucide-react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type {
   Account,
   CreateInstanceRequest,
@@ -12,6 +13,7 @@ import type {
 } from "./types/launcher";
 import {
   api,
+  isTauriRuntime,
   parseTelemetryLine,
   type ImportProgressEvent,
   type LiveImportState,
@@ -28,6 +30,7 @@ import { OptimizerPage } from "./pages/OptimizerPage";
 import { AccountsPage } from "./pages/AccountsPage";
 import { SkinsPage } from "./pages/SkinsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { setLanguage, useI18n } from "./i18n";
 
 interface GameLogPayload {
   instanceId?: string;
@@ -58,8 +61,16 @@ interface LaunchWarningPayload {
   message?: string;
 }
 
+interface BackgroundPreviewState {
+  imagePath: string | null;
+  brightness: number;
+  blur: number;
+  uiOpacity: number;
+}
+
 function LauncherShell() {
   const { notify } = useToast();
+  const { t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<NavTab>("instances");
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -77,6 +88,10 @@ function LauncherShell() {
   const [logsMap, setLogsMap] = useState<Record<string, LogEntry[]>>({});
   const [telemetryMap, setTelemetryMap] = useState<Record<string, TelemetrySnapshot>>({});
   const [skinCache, setSkinCache] = useState<Record<string, string | null>>({});
+  const [backgroundDataUrl, setBackgroundDataUrl] = useState<string | null>(null);
+  const [backgroundPreview, setBackgroundPreview] =
+    useState<BackgroundPreviewState | null>(null);
+  const [dragActive, setDragActive] = useState(false);
 
   // Non-blocking background modpack import state
   const [importState, setImportState] = useState<LiveImportState | null>(null);
@@ -111,6 +126,37 @@ function LauncherShell() {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  // Apply the saved interface language as soon as settings are available.
+  useEffect(() => {
+    setLanguage(settings?.language);
+  }, [settings?.language]);
+
+  // While the Settings page is open, its unsaved background draft is previewed live.
+  const effectiveBackgroundPath = backgroundPreview
+    ? backgroundPreview.imagePath
+    : settings?.backgroundImagePath ?? null;
+
+  // Load the persisted (or previewed) custom background as a data URL
+  // (works without asset protocol config).
+  useEffect(() => {
+    let cancelled = false;
+    if (!effectiveBackgroundPath) {
+      setBackgroundDataUrl(null);
+      return;
+    }
+    api
+      .getBackgroundImageDataUrl(effectiveBackgroundPath)
+      .then((url) => {
+        if (!cancelled) setBackgroundDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setBackgroundDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveBackgroundPath]);
 
   // Subscribe to Tauri live events: game-log, game-telemetry, game-exit, import-progress
   useEffect(() => {
@@ -345,6 +391,51 @@ function LauncherShell() {
     }
   };
 
+  // Keep a stable reference so the native drag/drop listener always calls the latest handler.
+  const dropImportRef = useRef(handleStartLocalImport);
+  dropImportRef.current = handleStartLocalImport;
+
+  // Tauri v2 native file drop: dropping a .mrpack/.zip instantly starts the import.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    const isModpackPath = (path: string) => /\.(mrpack|zip)$/i.test(path.trim());
+
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "enter") {
+          if (payload.paths.some(isModpackPath)) setDragActive(true);
+          return;
+        }
+        if (payload.type === "leave") {
+          setDragActive(false);
+          return;
+        }
+        if (payload.type === "drop") {
+          setDragActive(false);
+          const file = payload.paths.find(isModpackPath);
+          if (file) {
+            void dropImportRef.current(file);
+          } else if (payload.paths.length > 0) {
+            notify(t("toast.dropModpack"), { variant: "warning" });
+          }
+        }
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [notify, t]);
+
   const handleStartModrinthModpackInstall = async (projectId: string, title: string) => {
     beginImportState(title);
     try {
@@ -412,6 +503,20 @@ function LauncherShell() {
       variant: "success",
     });
   };
+
+  const handleMicrosoftAccountLinked = useCallback(async (account: Account) => {
+    setAccounts((prev) =>
+      prev.some((a) => a.id === account.id)
+        ? prev.map((a) => (a.id === account.id ? account : a))
+        : [...prev, account]
+    );
+    try {
+      const updatedSettings = await api.setActiveAccount(account.id);
+      setSettings(updatedSettings);
+    } catch {
+      setSettings((prev) => (prev ? { ...prev, activeAccountId: account.id } : prev));
+    }
+  }, []);
 
   const handleDeleteAccount = async (accountId: string) => {
     try {
@@ -538,8 +643,49 @@ function LauncherShell() {
       ? Math.min(100, Math.max(0, Math.round((importState.current / importState.total) * 100)))
       : null;
 
+  // Three independent background controls, previewed live from the Settings page.
+  const uiSurfaceAlpha =
+    Math.min(100, Math.max(10, backgroundPreview?.uiOpacity ?? settings?.backgroundOpacity ?? 70)) /
+    100;
+  const backgroundBrightness =
+    Math.min(
+      100,
+      Math.max(0, backgroundPreview?.brightness ?? settings?.backgroundBrightness ?? 100)
+    ) / 100;
+  // 0..100 blurs up to 40px; the layer is slightly scaled so blurred edges never show.
+  const backgroundBlur =
+    Math.min(100, Math.max(0, backgroundPreview?.blur ?? settings?.backgroundBlur ?? 0)) * 0.4;
+  const backgroundBlurScale = 1 + backgroundBlur / 500;
+
   return (
-    <div className="flex h-screen w-screen bg-hyper-bg hc-bg-mesh text-slate-100 overflow-hidden">
+    <div
+      className={`relative isolate flex h-screen w-screen bg-hyper-bg text-slate-100 overflow-hidden ${
+        backgroundDataUrl ? "" : "hc-bg-mesh"
+      }`}
+      style={
+        backgroundDataUrl
+          ? ({ "--ui-alpha": uiSurfaceAlpha } as CSSProperties)
+          : undefined
+      }
+    >
+      {backgroundDataUrl && (
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 -z-10 bg-cover bg-center bg-no-repeat"
+          style={{
+            backgroundImage: `url("${backgroundDataUrl}")`,
+            filter: `blur(${backgroundBlur}px) brightness(${backgroundBrightness})`,
+            transform: `scale(${backgroundBlurScale})`,
+          }}
+        />
+      )}
+      {dragActive && (
+        <div className="pointer-events-none fixed inset-3 z-50 rounded-2xl border-2 border-dashed border-emerald-400/80 bg-emerald-500/10 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3">
+          <FileArchive className="w-14 h-14 text-emerald-300" />
+          <div className="text-lg font-bold text-emerald-100">{t("toast.dropModpack")}</div>
+          <div className="text-xs text-emerald-200/80">.mrpack / .zip</div>
+        </div>
+      )}
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -606,6 +752,7 @@ function LauncherShell() {
               setSkinAccountId(accId);
               setActiveTab("skins");
             }}
+            onMicrosoftAccountLinked={handleMicrosoftAccountLinked}
           />
         )}
 
@@ -632,6 +779,7 @@ function LauncherShell() {
             settings={settings}
             systemSpecs={systemSpecs}
             onSaveSettings={handleSaveSettings}
+            onPreviewBackground={setBackgroundPreview}
           />
         )}
 

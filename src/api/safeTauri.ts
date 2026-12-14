@@ -1,8 +1,10 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openShell } from "@tauri-apps/plugin-shell";
 import * as tauriApi from "./tauri";
 import type {
   Account,
+  AssetType,
   CreateInstanceRequest,
   InstalledMod,
   Instance,
@@ -14,10 +16,13 @@ import type {
   LoaderVersionInfo,
   LogEntry,
   McVersionInfo,
+  MicrosoftDeviceCode,
+  MicrosoftPollResult,
   ModLoader,
   ModpackImportResult,
   ModrinthSearchResponse,
   ModrinthVersion,
+  ModUpdateCheckResult,
   PrelaunchOptimizationResult,
   RecommendedFpsMod,
   ResolvedSkin,
@@ -107,6 +112,11 @@ let mockSettings: LauncherSettings = {
   activeAccountId: "acc-preview-1",
   enableMultiPlatformSkins: true,
   skinProviders: ["mojang", "elyby", "littleskin", "tlauncher"],
+  language: "vi",
+  backgroundImagePath: null,
+  backgroundOpacity: 70,
+  backgroundBrightness: 100,
+  backgroundBlur: 0,
 };
 
 let mockInstances: Instance[] = [
@@ -260,6 +270,61 @@ export const api = {
     return null;
   },
 
+  async setAccountCape(accountId: string, capePath: string | null): Promise<Account> {
+    if (isTauriRuntime()) return tauriApi.setAccountCape(accountId, capePath);
+    let updated: Account | null = null;
+    mockAccounts = mockAccounts.map((acc) => {
+      if (acc.id !== accountId) return acc;
+      updated = { ...acc, capePath, capeSource: capePath ? "local" : null };
+      return updated;
+    });
+    if (!updated) throw new Error("Account not found");
+    return updated;
+  },
+
+  async getCapeDataUrl(capePath: string): Promise<string | null> {
+    if (isTauriRuntime()) return tauriApi.getCapeDataUrl(capePath);
+    return null;
+  },
+
+  async startMicrosoftLogin(): Promise<MicrosoftDeviceCode> {
+    if (isTauriRuntime()) return tauriApi.startMicrosoftLogin();
+    return {
+      flowId: "preview-flow",
+      userCode: "PREVIEW1",
+      verificationUri: "https://www.microsoft.com/link",
+      expiresIn: 900,
+      interval: 5,
+      message: "Preview mode: confirm the code on Microsoft to finish login.",
+    };
+  },
+
+  async pollMicrosoftLogin(flowId: string): Promise<MicrosoftPollResult> {
+    if (isTauriRuntime()) return tauriApi.pollMicrosoftLogin(flowId);
+    const account: Account = {
+      id: `acc-ms-${Date.now()}`,
+      username: "PremiumPlayer",
+      uuid: "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+      accountType: "microsoft",
+      skinUrl: null,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: new Date().toISOString(),
+    };
+    mockAccounts = [...mockAccounts, account];
+    mockSettings = { ...mockSettings, activeAccountId: account.id };
+    return { status: "success", account, message: "Preview login success", interval: null };
+  },
+
+  async saveBackgroundImage(sourcePath: string): Promise<string> {
+    if (isTauriRuntime()) return tauriApi.saveBackgroundImage(sourcePath);
+    return sourcePath;
+  },
+
+  async getBackgroundImageDataUrl(imagePath: string): Promise<string | null> {
+    if (isTauriRuntime()) return tauriApi.getBackgroundImageDataUrl(imagePath);
+    return null;
+  },
+
   async pickSkinPngFile(): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     const selected = await openDialog({
@@ -269,6 +334,38 @@ export const api = {
         {
           name: "PNG Skin Image",
           extensions: ["png"],
+        },
+      ],
+    });
+    if (typeof selected === "string") return selected;
+    return null;
+  },
+
+  async pickCapePngFile(): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    const selected = await openDialog({
+      multiple: false,
+      title: "Select Cape Texture (.png, 64x32)",
+      filters: [
+        {
+          name: "PNG Cape Texture",
+          extensions: ["png"],
+        },
+      ],
+    });
+    if (typeof selected === "string") return selected;
+    return null;
+  },
+
+  async pickBackgroundImageFile(): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    const selected = await openDialog({
+      multiple: false,
+      title: "Select Launcher Background Image",
+      filters: [
+        {
+          name: "Images",
+          extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp"],
         },
       ],
     });
@@ -660,6 +757,93 @@ export const api = {
     return mod;
   },
 
+  async installModrinthAsset(
+    instanceId: string,
+    projectId: string,
+    versionId: string | null,
+    assetType: AssetType,
+    world?: string | null
+  ): Promise<InstalledMod> {
+    if (isTauriRuntime()) {
+      return tauriApi.installModrinthAsset(instanceId, projectId, versionId, assetType, world);
+    }
+    const folder =
+      assetType === "resourcepack"
+        ? "resourcepacks"
+        : assetType === "shader"
+          ? "shaderpacks"
+          : `saves/${world ?? "World"}/datapacks`;
+    return {
+      filename: `${projectId}.zip`,
+      name: projectId,
+      enabled: true,
+      sizeBytes: 480_000,
+      path: `${folder}/${projectId}.zip`,
+      modId: null,
+      version: "1.0.0",
+    };
+  },
+
+  async installCurseForgeAsset(
+    instanceId: string,
+    projectId: number,
+    fileId: number | null,
+    assetType: AssetType,
+    world?: string | null
+  ): Promise<InstalledMod> {
+    if (isTauriRuntime()) {
+      return tauriApi.installCurseForgeAsset(instanceId, projectId, fileId, assetType, world);
+    }
+    const folder =
+      assetType === "resourcepack"
+        ? "resourcepacks"
+        : assetType === "shader"
+          ? "shaderpacks"
+          : `saves/${world ?? "World"}/datapacks`;
+    return {
+      filename: `cf-${projectId}.zip`,
+      name: `CurseForge #${projectId}`,
+      enabled: true,
+      sizeBytes: 480_000,
+      path: `${folder}/cf-${projectId}.zip`,
+      modId: null,
+      version: null,
+    };
+  },
+
+  async listInstanceWorlds(instanceId: string): Promise<string[]> {
+    if (isTauriRuntime()) return tauriApi.listInstanceWorlds(instanceId);
+    return ["World", "Test World"];
+  },
+
+  async checkModUpdates(instanceId: string): Promise<ModUpdateCheckResult> {
+    if (isTauriRuntime()) return tauriApi.checkModUpdates(instanceId);
+    return { updates: [], checked: (mockMods[instanceId] ?? []).length, warnings: [] };
+  },
+
+  async applyModUpdate(params: {
+    instanceId: string;
+    currentFilename: string;
+    newFilename: string;
+    downloadUrls: string[];
+    sha1?: string | null;
+  }): Promise<InstalledMod> {
+    if (isTauriRuntime()) return tauriApi.applyModUpdate(params);
+    const updated: InstalledMod = {
+      filename: params.newFilename,
+      name: params.newFilename.replace(/\.jar$/, ""),
+      enabled: true,
+      sizeBytes: 320_000,
+      path: `mods/${params.newFilename}`,
+      modId: null,
+      version: "updated",
+    };
+    mockMods[params.instanceId] = (mockMods[params.instanceId] ?? []).map((m) =>
+      m.filename === params.currentFilename ? updated : m
+    );
+    return updated;
+  },
+
   async searchCurseForge(params: {
     query: string;
     projectType?: string | null;
@@ -784,6 +968,16 @@ export const api = {
     });
     if (typeof selected === "string") return selected;
     return null;
+  },
+
+  async openExternal(url: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await openShell(url).catch(() => {
+        window.open(url, "_blank", "noopener,noreferrer");
+      });
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
   },
 
   async pickDirectory(title = "Select Folder"): Promise<string | null> {

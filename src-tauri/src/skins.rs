@@ -78,7 +78,41 @@ pub fn copy_skin_to_account_storage(
     Ok(dest.to_string_lossy().to_string())
 }
 
-/// Resolves a player's skin by username or direct URL (Xyrios profile, Ely.by skin page, or PNG)
+/// Copies a validated cape `.png` into `<app_data_dir>/skins/<account_id>-cape.png`.
+pub fn copy_cape_to_account_storage(
+    app_data_dir: &Path,
+    account_id: &str,
+    source_png_path: &str,
+) -> Result<String> {
+    let src = Path::new(source_png_path.trim());
+    if !src.is_file() {
+        anyhow::bail!("Cape PNG file not found: {}", source_png_path);
+    }
+    let bytes = fs::read(src)
+        .with_context(|| format!("Failed to read cape PNG: {}", src.display()))?;
+    if !is_png(&bytes) {
+        anyhow::bail!("Selected file is not a valid PNG image: {}", src.display());
+    }
+
+    let skins_dir = app_data_dir.join("skins");
+    fs::create_dir_all(&skins_dir)?;
+    let safe_id: String = account_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let dest = skins_dir.join(format!("{}-cape.png", safe_id));
+
+    let same_file = fs::canonicalize(src)
+        .ok()
+        .zip(fs::canonicalize(&dest).ok())
+        .map(|(a, b)| a == b)
+        .unwrap_or(false);
+    if !same_file {
+        fs::write(&dest, &bytes)
+            .with_context(|| format!("Failed to save account cape to {}", dest.display()))?;
+    }
+    Ok(dest.to_string_lossy().to_string())
+}
 /// across Mojang, Ely.by, LittleSkin, TLauncher, and Xyrios, saving the validated PNG to
 /// `<cache_dir>/skins/<sha256>.png`.
 pub async fn resolve_player_skin_impl(
@@ -189,11 +223,14 @@ pub fn write_custom_skin_loader_local_config(
     account_username: &str,
     account_skin_path: Option<&str>,
     account_skin_model: Option<&str>,
+    account_cape_path: Option<&str>,
     providers: &[String],
 ) -> Result<PathBuf> {
     let csl_dir = game_dir.join("CustomSkinLoader");
     let local_skins_dir = csl_dir.join("LocalSkin").join("skins");
+    let local_capes_dir = csl_dir.join("LocalSkin").join("capes");
     fs::create_dir_all(&local_skins_dir)?;
+    fs::create_dir_all(&local_capes_dir)?;
 
     let target_local_png = local_skins_dir.join(format!("{}.png", account_username));
     if let Some(src_str) = account_skin_path.map(|s| s.trim()).filter(|s| !s.is_empty()) {
@@ -210,6 +247,30 @@ pub fn write_custom_skin_loader_local_config(
         let _ = fs::remove_file(&target_local_png);
     }
 
+    let target_local_cape = local_capes_dir.join(format!("{}.png", account_username));
+    let has_local_cape = if let Some(src_str) =
+        account_cape_path.map(|s| s.trim()).filter(|s| !s.is_empty())
+    {
+        let src = Path::new(src_str);
+        let mut copied = false;
+        if src.is_file() {
+            if let Ok(bytes) = fs::read(src) {
+                if is_png(&bytes) {
+                    copied = fs::write(&target_local_cape, &bytes).is_ok();
+                }
+            }
+        }
+        if !copied {
+            let _ = fs::remove_file(&target_local_cape);
+        }
+        copied
+    } else {
+        if target_local_cape.is_file() {
+            let _ = fs::remove_file(&target_local_cape);
+        }
+        false
+    };
+
     let csl_model = match account_skin_model {
         Some(m) if m.eq_ignore_ascii_case("slim") => "slim",
         Some(m) if m.eq_ignore_ascii_case("classic") => "default",
@@ -217,6 +278,15 @@ pub fn write_custom_skin_loader_local_config(
     };
 
     let mut config = build_custom_skin_loader_local_config(csl_model, providers);
+    if has_local_cape {
+        if let Some(local_entry) = config
+            .get_mut("loadlist")
+            .and_then(|v| v.as_array_mut())
+            .and_then(|arr| arr.first_mut())
+        {
+            local_entry["cape"] = json!("LocalSkin/capes/{USERNAME}.png");
+        }
+    }
     let config_path = csl_dir.join("CustomSkinLoader.json");
 
     // Preserve user-customized top-level settings and custom loadlist entries if CustomSkinLoader.json already exists
@@ -959,6 +1029,7 @@ mod tests {
             "VPBAC",
             Some(src_png.to_str().unwrap()),
             Some("slim"),
+            None,
             &[
                 "mojang".to_string(),
                 "elyby".to_string(),

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   UserPlus,
   ShieldCheck,
@@ -9,11 +9,17 @@ import {
   Users,
   Sparkles,
   Shirt,
+  Globe2,
+  KeyRound,
+  ExternalLink,
+  X,
 } from "lucide-react";
-import type { Account } from "../types/launcher";
+import type { Account, MicrosoftDeviceCode } from "../types/launcher";
 import { extractErrorMessage, formatDateShort } from "../utils/format";
 import { useToast } from "../components/ToastProvider";
 import { SkinPreview } from "../components/SkinPreview";
+import { api } from "../api/safeTauri";
+import { useI18n } from "../i18n";
 
 interface AccountsPageProps {
   accounts: Account[];
@@ -23,6 +29,7 @@ interface AccountsPageProps {
   onSwitchAccount: (accountId: string) => Promise<void>;
   onDeleteAccount: (accountId: string) => Promise<void>;
   onCustomizeSkin: (accountId: string) => void;
+  onMicrosoftAccountLinked: (account: Account) => Promise<void>;
 }
 
 const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,16}$/;
@@ -35,13 +42,76 @@ export function AccountsPage({
   onSwitchAccount,
   onDeleteAccount,
   onCustomizeSkin,
+  onMicrosoftAccountLinked,
 }: AccountsPageProps) {
   const { notify } = useToast();
+  const { t } = useI18n();
   const [username, setUsername] = useState("");
   const [creating, setCreating] = useState(false);
+  const [msStarting, setMsStarting] = useState(false);
+  const [deviceCode, setDeviceCode] = useState<MicrosoftDeviceCode | null>(null);
+  const [deviceStatus, setDeviceStatus] = useState("");
+  const [deviceError, setDeviceError] = useState<string | null>(null);
 
   const trimmed = username.trim();
   const isValid = USERNAME_REGEX.test(trimmed);
+
+  useEffect(() => {
+    if (!deviceCode) return;
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const poll = async () => {
+      try {
+        const res = await api.pollMicrosoftLogin(deviceCode.flowId);
+        if (cancelled) return;
+        setDeviceStatus(res.message ?? "");
+        if (res.status === "success" && res.account) {
+          await onMicrosoftAccountLinked(res.account);
+          setDeviceCode(null);
+          setDeviceError(null);
+          notify(t("accounts.deviceSuccess"), {
+            description: res.account.username,
+            variant: "success",
+          });
+          return;
+        }
+        if (res.status === "error") {
+          setDeviceError(res.message ?? t("accounts.deviceExpired"));
+          return;
+        }
+        timer = window.setTimeout(
+          poll,
+          Math.max(3, res.interval ?? deviceCode.interval) * 1000
+        );
+      } catch (err) {
+        if (!cancelled) setDeviceError(extractErrorMessage(err));
+      }
+    };
+
+    timer = window.setTimeout(poll, Math.max(3, deviceCode.interval) * 1000);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [deviceCode?.flowId, notify, onMicrosoftAccountLinked, t]);
+
+  const handleMicrosoftLogin = async () => {
+    setMsStarting(true);
+    setDeviceError(null);
+    try {
+      const code = await api.startMicrosoftLogin();
+      setDeviceCode(code);
+      setDeviceStatus(code.message);
+    } catch (err) {
+      notify("Microsoft login failed", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setMsStarting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,14 +141,46 @@ export function AccountsPage({
       <header className="px-7 pt-6 pb-4 border-b border-hyper-border/70">
         <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2.5">
           <Users className="w-6 h-6 text-purple-400" />
-          Offline Accounts
+          {t("accounts.title")}
         </h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Play singleplayer, LAN, and offline-mode servers instantly — no Microsoft login required.
-        </p>
+        <p className="text-xs text-slate-400 mt-1">{t("accounts.subtitle")}</p>
       </header>
 
       <div className="flex-1 overflow-y-auto px-7 py-6 space-y-6 max-w-5xl">
+        {/* Microsoft Premium Login */}
+        <section className="hc-card p-5 border-emerald-500/30 bg-gradient-to-br from-hyper-panel via-hyper-panel to-emerald-950/20 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300 shrink-0">
+              <Globe2 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-base font-bold text-slate-100">
+                {t("accounts.premiumTitle")}
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">{t("accounts.premiumHelp")}</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleMicrosoftLogin}
+            disabled={msStarting || !!deviceCode}
+            className="hc-btn-primary px-5"
+          >
+            {msStarting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                {t("accounts.premiumStarting")}
+              </>
+            ) : (
+              <>
+                <ShieldCheck className="w-4 h-4" />
+                {t("accounts.premiumButton")}
+              </>
+            )}
+          </button>
+        </section>
+
         {/* Quick Create Card */}
         <section className="hc-card p-5 border-purple-500/30 bg-gradient-to-br from-hyper-panel via-hyper-panel to-purple-950/20 space-y-4">
           <div className="flex items-start gap-3">
@@ -87,13 +189,9 @@ export function AccountsPage({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-100">
-                Create Offline Profile (Instant UUID v3)
+                {t("accounts.offlineTitle")}
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Generates standard{" "}
-                <code className="text-purple-300 font-mono">OfflinePlayer:&lt;name&gt;</code> UUIDs
-                so your saves, skins, and LAN playerdata stay consistent.
-              </p>
+              <p className="text-xs text-slate-400 mt-0.5">{t("accounts.offlineHelp")}</p>
             </div>
           </div>
 
@@ -119,7 +217,7 @@ export function AccountsPage({
               ) : (
                 <>
                   <UserPlus className="w-4 h-4" />
-                  Add Offline Profile
+                  {t("accounts.addOffline")}
                 </>
               )}
             </button>
@@ -134,15 +232,17 @@ export function AccountsPage({
         {/* Accounts Grid */}
         <section className="space-y-3">
           <h3 className="text-sm font-bold text-slate-200">
-            Saved Profiles ({accounts.length})
+            {t("accounts.savedProfiles")} ({accounts.length})
           </h3>
 
           {accounts.length === 0 ? (
             <div className="hc-card p-10 text-center">
               <Sparkles className="w-8 h-8 text-slate-600 mx-auto mb-2" />
-              <div className="text-sm font-semibold text-slate-300">No offline profiles yet</div>
+              <div className="text-sm font-semibold text-slate-300">
+                {t("accounts.noProfiles")}
+              </div>
               <p className="text-xs text-slate-500 mt-1">
-                Create one above to start playing immediately.
+                {t("accounts.noProfilesHelp")}
               </p>
             </div>
           ) : (
@@ -174,7 +274,13 @@ export function AccountsPage({
                           {isActive && (
                             <span className="hc-badge bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                               <Check className="w-3 h-3" />
-                              Active
+                              {t("accounts.active")}
+                            </span>
+                          )}
+                          {acc.accountType === "microsoft" && (
+                            <span className="hc-badge bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                              <ShieldCheck className="w-3 h-3" />
+                              Premium
                             </span>
                           )}
                           <span className="hc-badge bg-purple-500/15 text-purple-300 border border-purple-500/30 capitalize">
@@ -211,7 +317,7 @@ export function AccountsPage({
                         className="hc-btn-secondary py-1.5 px-3 text-xs hover:border-emerald-500/40"
                       >
                         <Shirt className="w-3.5 h-3.5 text-emerald-400" />
-                        Customize Skin
+                        {t("accounts.customizeSkin")}
                       </button>
 
                       <div className="flex items-center gap-2">
@@ -221,7 +327,7 @@ export function AccountsPage({
                             className="hc-btn-primary py-1.5 px-3.5 text-xs"
                           >
                             <Check className="w-3.5 h-3.5" />
-                            Set Active
+                            {t("accounts.setActive")}
                           </button>
                         )}
                         <button
@@ -240,6 +346,79 @@ export function AccountsPage({
           )}
         </section>
       </div>
+
+      {/* Microsoft device-code modal */}
+      {deviceCode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="hc-card w-full max-w-md p-6 space-y-4 border-sky-500/30">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-300">
+                  <KeyRound className="w-4.5 h-4.5" />
+                </div>
+                <h2 className="text-base font-bold text-slate-100">
+                  {t("accounts.deviceTitle")}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeviceCode(null);
+                  setDeviceError(null);
+                }}
+                className="text-slate-500 hover:text-slate-200 transition-colors"
+                title={t("common.close")}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs text-slate-300">
+              <div>
+                <div className="text-slate-400 mb-1">{t("accounts.deviceStep1")}</div>
+                <button
+                  type="button"
+                  onClick={() => api.openExternal(deviceCode.verificationUri)}
+                  className="hc-btn-secondary w-full justify-center py-2 text-xs"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  {deviceCode.verificationUri}
+                </button>
+              </div>
+              <div>
+                <div className="text-slate-400 mb-1">{t("accounts.deviceStep2")}</div>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-center font-mono text-xl font-bold tracking-[0.25em] text-sky-200 select-all">
+                    {deviceCode.userCode}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(deviceCode.userCode);
+                      notify(t("common.copied"), { variant: "success" });
+                    }}
+                    className="hc-btn-secondary py-3 px-3"
+                    title={t("common.copy")}
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {deviceError ? (
+              <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs text-red-300">
+                {deviceError}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-xs text-slate-400">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300" />
+                {deviceStatus || t("accounts.deviceWaiting")}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

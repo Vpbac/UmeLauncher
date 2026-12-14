@@ -17,12 +17,15 @@ import {
   Cpu,
   HardDrive,
   RefreshCw,
+  ArrowRight,
+  ShieldAlert,
 } from "lucide-react";
 import type {
   GcProfile,
   InstalledMod,
   Instance,
   LogEntry,
+  ModUpdateInfo,
   SystemSpecs,
   UpdateInstanceRequest,
 } from "../types/launcher";
@@ -36,6 +39,7 @@ import {
   getLoaderMeta,
 } from "../utils/format";
 import { useToast } from "./ToastProvider";
+import { useI18n } from "../i18n";
 
 interface InstanceDetailDrawerProps {
   instance: Instance | null;
@@ -71,6 +75,7 @@ export function InstanceDetailDrawer({
   systemSpecs,
 }: InstanceDetailDrawerProps) {
   const { notify } = useToast();
+  const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<DrawerTab>("mods");
 
   // Mods state
@@ -78,6 +83,13 @@ export function InstanceDetailDrawer({
   const [loadingMods, setLoadingMods] = useState(false);
   const [modSearch, setModSearch] = useState("");
   const [installingFps, setInstallingFps] = useState(false);
+
+  // Mod update-check state
+  const [updates, setUpdates] = useState<ModUpdateInfo[]>([]);
+  const [updateWarnings, setUpdateWarnings] = useState<string[]>([]);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState<string | null>(null);
+  const [updatesChecked, setUpdatesChecked] = useState(false);
 
   // Settings form state
   const [editName, setEditName] = useState("");
@@ -132,6 +144,13 @@ export function InstanceDetailDrawer({
   };
 
   useEffect(() => {
+    if (!instance) return;
+    setUpdates([]);
+    setUpdateWarnings([]);
+    setUpdatesChecked(false);
+  }, [instance?.id]);
+
+  useEffect(() => {
     if (instance && activeTab === "mods") {
       loadMods(instance.id);
     }
@@ -176,6 +195,67 @@ export function InstanceDetailDrawer({
         description: extractErrorMessage(err),
         variant: "error",
       });
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdates(true);
+    try {
+      const res = await api.checkModUpdates(instance.id);
+      setUpdates(res.updates);
+      setUpdateWarnings(res.warnings);
+      setUpdatesChecked(true);
+      if (res.updates.length === 0) {
+        notify(t("discover.noUpdates"), {
+          description: `${res.checked} mod(s) checked.`,
+          variant: "success",
+        });
+      } else {
+        notify(`${res.updates.length} update(s) available`, {
+          description: t("drawer.updateWarning"),
+          variant: "info",
+        });
+      }
+    } catch (err) {
+      notify("Update check failed", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  const handleApplyUpdate = async (update: ModUpdateInfo) => {
+    const confirmed = window.confirm(
+      `Update ${update.name}?\n\n` +
+        `${update.filename} (v${update.currentVersion})\n→ ${update.newFilename} (v${update.latestVersion})\n\n` +
+        `${t("drawer.updateWarning")}`
+    );
+    if (!confirmed) return;
+
+    setApplyingUpdate(update.filename);
+    try {
+      const installed = await api.applyModUpdate({
+        instanceId: instance.id,
+        currentFilename: update.filename,
+        newFilename: update.newFilename,
+        downloadUrls: update.downloadUrls,
+        sha1: update.sha1,
+      });
+      setMods((prev) => prev.map((m) => (m.filename === update.filename ? installed : m)));
+      setUpdates((prev) => prev.filter((u) => u.filename !== update.filename));
+      notify(`Updated ${update.name}`, {
+        description: `${update.currentVersion} → ${update.latestVersion}`,
+        variant: "success",
+      });
+    } catch (err) {
+      notify(`Failed to update ${update.name}`, {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setApplyingUpdate(null);
     }
   };
 
@@ -435,13 +515,93 @@ export function InstanceDetailDrawer({
                   <RefreshCw className={`w-4 h-4 ${loadingMods ? "animate-spin" : ""}`} />
                 </button>
                 <button
+                  onClick={handleCheckUpdates}
+                  disabled={checkingUpdates}
+                  className="hc-btn-secondary text-xs"
+                  title={t("drawer.checkUpdates")}
+                >
+                  {checkingUpdates ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  {checkingUpdates ? t("discover.checking") : t("drawer.checkUpdates")}
+                </button>
+                <button
                   onClick={() => api.openInstanceFolder(instance.id)}
                   className="hc-btn-secondary"
                 >
                   <FolderOpen className="w-4 h-4" />
-                  Folder
+                  {t("drawer.folder")}
                 </button>
               </div>
+
+              {/* Mod update results (check-then-confirm, never silent) */}
+              {(updates.length > 0 || updateWarnings.length > 0 || updatesChecked) && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                    <div className="text-[11px] text-amber-200/85 leading-relaxed">
+                      <strong className="text-amber-300">{t("discover.updatesHelp")}</strong>{" "}
+                      {t("drawer.updateWarning")}
+                    </div>
+                  </div>
+
+                  {updateWarnings.map((warning) => (
+                    <div key={warning} className="text-[11px] text-slate-400">
+                      • {warning}
+                    </div>
+                  ))}
+
+                  {updates.length === 0 && updatesChecked && updateWarnings.length === 0 && (
+                    <div className="text-xs text-emerald-300">{t("discover.noUpdates")}</div>
+                  )}
+
+                  {updates.map((update) => {
+                    const busy = applyingUpdate === update.filename;
+                    return (
+                      <div
+                        key={update.filename}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg bg-hyper-bg/70 border border-hyper-border"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-100 truncate">
+                            {update.name}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400 mt-0.5 flex-wrap">
+                            <span className="text-slate-400">v{update.currentVersion}</span>
+                            <ArrowRight className="w-3 h-3 text-emerald-400" />
+                            <span className="text-emerald-300">v{update.latestVersion}</span>
+                            <span className="text-slate-600">•</span>
+                            <span className="truncate max-w-[220px]">{update.newFilename}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-semibold ${
+                                update.source === "modrinth"
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : "bg-orange-500/15 text-orange-300"
+                              }`}
+                            >
+                              {update.source}
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => handleApplyUpdate(update)}
+                          disabled={busy}
+                          className="hc-btn-secondary text-xs shrink-0 hover:border-emerald-500/40"
+                        >
+                          {busy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          )}
+                          {t("drawer.updateAll")}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Mods List */}
               {loadingMods ? (

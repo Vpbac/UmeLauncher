@@ -59,8 +59,31 @@ pub struct Account {
     pub skin_source: Option<String>,
     #[serde(default)]
     pub skin_username_override: Option<String>,
+    #[serde(default)]
+    pub cape_path: Option<String>,
+    #[serde(default)]
+    pub cape_source: Option<String>,
+    #[serde(default)]
+    pub access_token: Option<String>,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub xuid: Option<String>,
     pub created_at: String,
     pub last_used_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicrosoftDeviceCode {
+    pub flow_id: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +191,22 @@ fn default_discord_client_id() -> Option<String> {
     Some(DEFAULT_DISCORD_CLIENT_ID.to_string())
 }
 
+fn default_language() -> String {
+    "vi".to_string()
+}
+
+fn default_background_opacity() -> u32 {
+    70
+}
+
+fn default_background_brightness() -> u32 {
+    100
+}
+
+fn default_background_blur() -> u32 {
+    0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherSettings {
@@ -192,6 +231,16 @@ pub struct LauncherSettings {
     pub discord_client_id: Option<String>,
     #[serde(default)]
     pub curseforge_api_key: Option<String>,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default)]
+    pub background_image_path: Option<String>,
+    #[serde(default = "default_background_opacity")]
+    pub background_opacity: u32,
+    #[serde(default = "default_background_brightness")]
+    pub background_brightness: u32,
+    #[serde(default = "default_background_blur")]
+    pub background_blur: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -368,3 +417,27 @@ pub struct InstalledMod {
     pub mod_id: Option<String>,
     pub version: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModUpdateInfo {
+    pub filename: String,
+    pub name: String,
+    pub project_id: String,
+    pub current_version: String,
+    pub latest_version: String,
+    pub new_filename: String,
+    pub download_urls: Vec<String>,
+    pub sha1: Option<String>,
+    pub source: String,
+    pub version_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModUpdateCheckResult {
+    pub updates: Vec<ModUpdateInfo>,
+    pub checked: usize,
+    pub warnings: Vec<String>,
+}
+

@@ -21,6 +21,7 @@ import {
   getGcProfileMeta,
   getLoaderMeta,
 } from "../utils/format";
+import { useI18n } from "../i18n";
 
 interface InstancesPageProps {
   instances: Instance[];
@@ -45,6 +46,7 @@ export function InstancesPage({
   onStop,
   onOpenFolder,
 }: InstancesPageProps) {
+  const { t } = useI18n();
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
@@ -66,19 +68,19 @@ export function InstancesPage({
       <header className="px-7 pt-6 pb-4 border-b border-hyper-border/70 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2.5">
-            Instances
+            {t("instances.title")}
             <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-hyper-panel border border-hyper-border text-slate-300">
               {instances.length}
             </span>
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Launch &amp; manage Minecraft profiles — Offline mode ready as{" "}
+            {t("instances.subtitle")}{" "}
             <span className="text-emerald-400 font-semibold">
-              {activeAccount?.username ?? "No account selected"}
+              {activeAccount?.username ?? t("instances.noAccount")}
             </span>
             {runningCount > 0 && (
               <span className="ml-2 text-cyan-400 font-semibold">
-                • {runningCount} running
+                • {runningCount} {t("instances.running")}
               </span>
             )}
           </p>
@@ -87,11 +89,11 @@ export function InstancesPage({
         <div className="flex items-center gap-2.5">
           <button onClick={onGoImport} className="hc-btn-secondary">
             <Upload className="w-4 h-4 text-cyan-400" />
-            Import Modpack
+            {t("instances.import")}
           </button>
           <button onClick={onOpenCreate} className="hc-btn-primary">
             <Plus className="w-4 h-4" />
-            New Instance
+            {t("instances.new")}
           </button>
         </div>
       </header>
@@ -104,7 +106,7 @@ export function InstancesPage({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search instances by name, version, loader..."
+            placeholder={t("instances.searchPlaceholder")}
             className="hc-input pl-9"
           />
         </div>
@@ -143,20 +145,19 @@ export function InstancesPage({
               <Boxes className="w-7 h-7" />
             </div>
             <h2 className="text-lg font-bold text-slate-100">
-              {instances.length === 0 ? "No Instances Yet" : "No Matching Instances"}
+              {instances.length === 0 ? t("instances.noInstances") : t("instances.noMatches")}
             </h2>
             <p className="text-sm text-slate-400 mt-1.5 max-w-md mx-auto">
-              Create a fresh Fabric/Forge/NeoForge/Vanilla profile or import any Modrinth,
-              CurseForge, or SKlauncher modpack in one click.
+              {t("instances.noInstancesHelp")}
             </p>
             <div className="mt-6 flex items-center justify-center gap-3">
               <button onClick={onOpenCreate} className="hc-btn-primary">
                 <Plus className="w-4 h-4" />
-                Create Instance
+                {t("instances.new")}
               </button>
               <button onClick={onGoImport} className="hc-btn-secondary">
                 <Upload className="w-4 h-4 text-cyan-400" />
-                Import Modpack
+                {t("instances.import")}
               </button>
             </div>
           </div>

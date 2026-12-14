@@ -26,8 +26,26 @@ export interface Account {
   skinModel?: string | null;
   skinSource?: string | null;
   skinUsernameOverride?: string | null;
+  capePath?: string | null;
+  capeSource?: string | null;
   createdAt: string;
   lastUsedAt: string | null;
+}
+
+export interface MicrosoftDeviceCode {
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+  message: string;
+}
+
+export interface MicrosoftPollResult {
+  status: "pending" | "success" | "error";
+  account: Account | null;
+  message: string | null;
+  interval: number | null;
 }
 
 export interface ResolvedSkin {
@@ -108,6 +126,11 @@ export interface LauncherSettings {
   enableDiscordRpc?: boolean;
   discordClientId?: string | null;
   curseforgeApiKey?: string | null;
+  language?: "vi" | "en";
+  backgroundImagePath?: string | null;
+  backgroundOpacity?: number;
+  backgroundBrightness?: number;
+  backgroundBlur?: number;
 }
 
 export interface McVersionInfo {
@@ -251,3 +274,24 @@ export interface InstalledMod {
   modId: string | null;
   version: string | null;
 }
+
+export interface ModUpdateInfo {
+  filename: string;
+  name: string;
+  projectId: string;
+  currentVersion: string;
+  latestVersion: string;
+  newFilename: string;
+  downloadUrls: string[];
+  sha1: string | null;
+  source: "modrinth" | "curseforge";
+  versionType: string;
+}
+
+export interface ModUpdateCheckResult {
+  updates: ModUpdateInfo[];
+  checked: number;
+  warnings: string[];
+}
+
+export type AssetType = "resourcepack" | "shader" | "datapack";

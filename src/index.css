@@ -5,11 +5,17 @@
 :root {
   color-scheme: dark;
   --hc-bg: #090b10;
+  --hc-bg-rgb: 9 11 16;
   --hc-surface: #111520;
+  --hc-surface-rgb: 17 21 32;
   --hc-panel: #161b29;
+  --hc-panel-rgb: 22 27 41;
   --hc-border: #232b3e;
+  --hc-border-rgb: 35 43 62;
   --hc-accent: #10b981;
   --hc-cyan: #06b6d4;
+  /* UI surface opacity (0..1). Overridden by the user's UI opacity slider when a background image is set. */
+  --ui-alpha: 1;
 }
 
 * {

@@ -2,6 +2,7 @@ pub mod archive;
 pub mod curseforge;
 pub mod modrinth;
 pub mod mods;
+pub mod updates;
 
 pub use archive::repair_instance_assets;
 pub use modrinth::{ensure_custom_skin_loader_enabled, ensure_custom_skin_loader_installed};
@@ -185,6 +186,110 @@ pub async fn install_fps_mod_pack(
     modrinth::install_fps_mod_pack(&state.storage, &state.http_client, &instance_id)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_modrinth_asset(
+    state: State<'_, AppState>,
+    instance_id: String,
+    project_id: String,
+    version_id: Option<String>,
+    asset_type: String,
+    world: Option<String>,
+) -> Result<InstalledMod, String> {
+    modrinth::install_modrinth_asset(
+        &state.storage,
+        &state.http_client,
+        &instance_id,
+        &project_id,
+        version_id.as_deref(),
+        &asset_type,
+        world.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_curseforge_asset(
+    state: State<'_, AppState>,
+    instance_id: String,
+    project_id: u64,
+    file_id: Option<u64>,
+    asset_type: String,
+    world: Option<String>,
+) -> Result<InstalledMod, String> {
+    curseforge::install_curseforge_asset(
+        &state.storage,
+        &state.http_client,
+        &instance_id,
+        project_id,
+        file_id,
+        &asset_type,
+        world.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_instance_worlds(
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> Result<Vec<String>, String> {
+    let instance = state
+        .storage
+        .get_instance(&instance_id)
+        .ok_or_else(|| format!("Instance not found: {}", instance_id))?;
+    let saves = PathBuf::from(&instance.game_dir).join("saves");
+    let mut worlds: Vec<String> = std::fs::read_dir(&saves)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    if !path.is_dir() || !path.join("level.dat").is_file() {
+                        return None;
+                    }
+                    entry.file_name().to_str().map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    worlds.sort();
+    Ok(worlds)
+}
+
+#[tauri::command]
+pub async fn check_mod_updates(
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> Result<crate::models::ModUpdateCheckResult, String> {
+    updates::check_mod_updates(&state.storage, &state.http_client, &instance_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn apply_mod_update(
+    state: State<'_, AppState>,
+    instance_id: String,
+    current_filename: String,
+    new_filename: String,
+    download_urls: Vec<String>,
+    sha1: Option<String>,
+) -> Result<InstalledMod, String> {
+    updates::apply_mod_update(
+        &state.storage,
+        &state.http_client,
+        &instance_id,
+        &current_filename,
+        &new_filename,
+        download_urls,
+        sha1,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

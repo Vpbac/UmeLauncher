@@ -6,10 +6,12 @@ export default {
     extend: {
       colors: {
         hyper: {
-          bg: "#090b10",
-          surface: "#111520",
-          panel: "#161b29",
-          border: "#232b3e",
+          // These surfaces are driven by CSS variables so the UI opacity slider can
+          // make the whole interface translucent over a custom background image.
+          bg: "rgb(var(--hc-bg-rgb) / calc(<alpha-value> * var(--ui-alpha, 1)))",
+          surface: "rgb(var(--hc-surface-rgb) / calc(<alpha-value> * var(--ui-alpha, 1)))",
+          panel: "rgb(var(--hc-panel-rgb) / calc(<alpha-value> * var(--ui-alpha, 1)))",
+          border: "rgb(var(--hc-border-rgb) / calc(<alpha-value> * var(--ui-alpha, 1)))",
           accent: "#10b981",
           accentHover: "#059669",
           cyan: "#06b6d4",

@@ -12,8 +12,12 @@ import {
   Sparkles,
   ExternalLink,
   Gauge,
+  Image as ImageIcon,
+  Sun,
+  Database,
 } from "lucide-react";
 import type {
+  AssetType,
   Instance,
   LauncherSettings,
   ModLoader,
@@ -28,6 +32,7 @@ import {
   getModpackFormatLabel,
 } from "../utils/format";
 import { useToast } from "../components/ToastProvider";
+import { useI18n } from "../i18n";
 
 interface DiscoverPageProps {
   instances: Instance[];
@@ -49,6 +54,24 @@ const LOADER_FILTERS: { value: "" | ModLoader; label: string }[] = [
   { value: "neoforge", label: "NeoForge" },
   { value: "quilt", label: "Quilt" },
 ];
+
+type BrowserProjectType = "modpack" | "mod" | AssetType;
+
+const PROJECT_TYPE_OPTIONS: {
+  id: BrowserProjectType;
+  labelKey: string;
+  icon: typeof Layers;
+}[] = [
+  { id: "modpack", labelKey: "discover.pack", icon: Layers },
+  { id: "mod", labelKey: "discover.mod", icon: Package },
+  { id: "resourcepack", labelKey: "discover.resourcepack", icon: ImageIcon },
+  { id: "shader", labelKey: "discover.shader", icon: Sun },
+  { id: "datapack", labelKey: "discover.datapack", icon: Database },
+];
+
+function projectTypeIcon(type: BrowserProjectType) {
+  return PROJECT_TYPE_OPTIONS.find((t) => t.id === type)?.icon ?? Package;
+}
 
 function getStageMeta(stage: ImportProgressStage): {
   label: string;
@@ -95,6 +118,7 @@ export function DiscoverPage({
   onOpenInstance,
 }: DiscoverPageProps) {
   const { notify } = useToast();
+  const { t } = useI18n();
 
   // Importer form state
   const [customImportName, setCustomImportName] = useState("");
@@ -102,7 +126,7 @@ export function DiscoverPage({
 
   // Live browser state (Modrinth + CurseForge)
   const [platform, setPlatform] = useState<"modrinth" | "curseforge">("modrinth");
-  const [projectType, setProjectType] = useState<"modpack" | "mod">("modpack");
+  const [projectType, setProjectType] = useState<BrowserProjectType>("modpack");
   const [query, setQuery] = useState("");
   const [mcVersion, setMcVersion] = useState("");
   const [loader, setLoader] = useState<"" | ModLoader>("");
@@ -111,15 +135,47 @@ export function DiscoverPage({
   const [searching, setSearching] = useState(false);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [targetInstanceId, setTargetInstanceId] = useState<string>(instances[0]?.id ?? "");
+  const [worlds, setWorlds] = useState<string[]>([]);
+  const [targetWorld, setTargetWorld] = useState<string>("");
+  const [loadingWorlds, setLoadingWorlds] = useState(false);
 
   const isImporting = Boolean(importState?.active);
   const hasCurseForgeKey = Boolean(settings?.curseforgeApiKey?.trim());
+  const needsInstance = projectType !== "modpack";
+  const needsWorld = projectType === "datapack";
 
   useEffect(() => {
     if (!targetInstanceId && instances.length > 0) {
       setTargetInstanceId(instances[0].id);
     }
   }, [instances, targetInstanceId]);
+
+  // Load the selected instance's worlds whenever a datapack install target changes.
+  useEffect(() => {
+    if (!needsWorld || !targetInstanceId) {
+      setWorlds([]);
+      setTargetWorld("");
+      return;
+    }
+    let cancelled = false;
+    setLoadingWorlds(true);
+    api
+      .listInstanceWorlds(targetInstanceId)
+      .then((list) => {
+        if (cancelled) return;
+        setWorlds(list);
+        setTargetWorld((prev) => (prev && list.includes(prev) ? prev : list[0] ?? ""));
+      })
+      .catch(() => {
+        if (!cancelled) setWorlds([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingWorlds(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsWorld, targetInstanceId]);
 
   const runSearch = async (
     searchQuery = query,
@@ -202,8 +258,7 @@ export function DiscoverPage({
   };
 
   const handleInstallItem = async (item: ModrinthSearchResult) => {
-    const effectiveType = item.projectType === "modpack" || projectType === "modpack" ? "modpack" : "mod";
-    if (effectiveType === "modpack") {
+    if (projectType === "modpack") {
       setInstallingId(item.projectId);
       try {
         if (platform === "curseforge") {
@@ -223,7 +278,14 @@ export function DiscoverPage({
 
     if (!targetInstanceId) {
       notify("Create an instance first", {
-        description: "Select a target instance to install this mod into.",
+        description: "Select a target instance to install this content into.",
+        variant: "warning",
+      });
+      return;
+    }
+    if (needsWorld && !targetWorld) {
+      notify(t("discover.worldRequired"), {
+        description: "Datapacks are installed per-world. Choose a world in the dropdown.",
         variant: "warning",
       });
       return;
@@ -231,13 +293,30 @@ export function DiscoverPage({
 
     setInstallingId(item.projectId);
     try {
+      const world = needsWorld ? targetWorld : null;
       const installed =
         platform === "curseforge"
-          ? await api.installCurseForgeMod(targetInstanceId, Number(item.projectId), null)
-          : await api.installModrinthMod(targetInstanceId, item.projectId, null);
+          ? projectType === "mod"
+            ? await api.installCurseForgeMod(targetInstanceId, Number(item.projectId), null)
+            : await api.installCurseForgeAsset(
+                targetInstanceId,
+                Number(item.projectId),
+                null,
+                projectType,
+                world
+              )
+          : projectType === "mod"
+            ? await api.installModrinthMod(targetInstanceId, item.projectId, null)
+            : await api.installModrinthAsset(
+                targetInstanceId,
+                item.projectId,
+                null,
+                projectType,
+                world
+              );
       const instName = instances.find((i) => i.id === targetInstanceId)?.name ?? "instance";
       notify(`Installed ${installed.name}`, {
-        description: `Added to "${instName}"`,
+        description: `Added to "${instName}"${world ? ` • ${world}` : ""}`,
         variant: "success",
       });
     } catch (err) {
@@ -267,12 +346,9 @@ export function DiscoverPage({
       {/* Header */}
       <header className="px-7 pt-6 pb-4 border-b border-hyper-border/70">
         <h1 className="text-2xl font-bold tracking-tight text-slate-100">
-          Discover &amp; Import Modpacks
+          {t("discover.title")}
         </h1>
-        <p className="text-xs text-slate-400 mt-1">
-          Import local CurseForge, Modrinth, or SKlauncher/MultiMC archives — or browse Modrinth
-          live with 1-click install.
-        </p>
+        <p className="text-xs text-slate-400 mt-1">{t("discover.subtitle")}</p>
       </header>
 
       <div className="flex-1 overflow-y-auto px-7 py-6 space-y-6">
@@ -481,29 +557,25 @@ export function DiscoverPage({
                 </button>
               </div>
 
-              <div className="inline-flex p-1 rounded-xl bg-hyper-surface border border-hyper-border">
-                <button
-                  onClick={() => setProjectType("modpack")}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                    projectType === "modpack"
-                      ? "bg-hyper-accent text-slate-950 shadow"
-                      : "text-slate-400 hover:text-slate-100"
-                  }`}
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  Modpacks
-                </button>
-                <button
-                  onClick={() => setProjectType("mod")}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                    projectType === "mod"
-                      ? "bg-hyper-accent text-slate-950 shadow"
-                      : "text-slate-400 hover:text-slate-100"
-                  }`}
-                >
-                  <Package className="w-3.5 h-3.5" />
-                  Mods
-                </button>
+              <div className="inline-flex p-1 rounded-xl bg-hyper-surface border border-hyper-border flex-wrap">
+                {PROJECT_TYPE_OPTIONS.map((option) => {
+                  const Icon = option.icon;
+                  const active = projectType === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      onClick={() => setProjectType(option.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                        active
+                          ? "bg-hyper-accent text-slate-950 shadow"
+                          : "text-slate-400 hover:text-slate-100"
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {t(option.labelKey)}
+                    </button>
+                  );
+                })}
               </div>
               <span className="text-xs text-slate-400">
                 {totalHits > 0
@@ -514,17 +586,17 @@ export function DiscoverPage({
               </span>
             </div>
 
-            {/* Target Instance Picker when browsing Mods */}
-            {projectType === "mod" && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-slate-400">Install into:</span>
+            {/* Target Instance / World Picker for non-modpack content */}
+            {needsInstance && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs text-slate-400">{t("discover.installInto")}</span>
                 <select
                   value={targetInstanceId}
                   onChange={(e) => setTargetInstanceId(e.target.value)}
                   className="hc-select py-1.5 w-52 text-xs"
                 >
                   {instances.length === 0 ? (
-                    <option value="">No instances yet</option>
+                    <option value="">{t("discover.noInstances")}</option>
                   ) : (
                     instances.map((inst) => (
                       <option key={inst.id} value={inst.id}>
@@ -533,6 +605,29 @@ export function DiscoverPage({
                     ))
                   )}
                 </select>
+                {needsWorld && (
+                  <>
+                    <span className="text-xs text-slate-400">{t("discover.world")}</span>
+                    <select
+                      value={targetWorld}
+                      onChange={(e) => setTargetWorld(e.target.value)}
+                      disabled={loadingWorlds || worlds.length === 0}
+                      className="hc-select py-1.5 w-44 text-xs"
+                    >
+                      {loadingWorlds ? (
+                        <option value="">Loading worlds...</option>
+                      ) : worlds.length === 0 ? (
+                        <option value="">{t("discover.worldRequired")}</option>
+                      ) : (
+                        worlds.map((world) => (
+                          <option key={world} value={world}>
+                            {world}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -572,11 +667,17 @@ export function DiscoverPage({
                     ? hasCurseForgeKey
                       ? projectType === "modpack"
                         ? "Search CurseForge modpacks or paste CurseForge URL / Project ID..."
-                        : "Search CurseForge mods or paste CurseForge URL / Project ID..."
+                        : "Search CurseForge content or paste CurseForge URL / Project ID..."
                       : "Paste CurseForge URL (e.g. https://www.curseforge.com/minecraft/mc-mods/jei) or Project ID..."
                     : projectType === "modpack"
                       ? "Search Modrinth modpacks (e.g. Fabulously Optimized, Cobblemon, Better MC)..."
-                      : "Search Modrinth mods (e.g. Sodium, Iris, Create, JEI)..."
+                      : projectType === "mod"
+                        ? "Search Modrinth mods (e.g. Sodium, Iris, Create, JEI)..."
+                        : projectType === "resourcepack"
+                          ? "Search Modrinth resource packs (e.g. Fresh Animations, Stay True)..."
+                          : projectType === "shader"
+                            ? "Search Modrinth shaders (e.g. Complementary, BSL, MakeUp)..."
+                            : "Search Modrinth datapacks (e.g. Terralith, Incendium, Nullscape)..."
                 }
                 className="hc-input pl-9"
               />
@@ -598,7 +699,7 @@ export function DiscoverPage({
             <select
               value={loader}
               onChange={(e) => setLoader(e.target.value as "" | ModLoader)}
-              className="hc-select w-36"
+              className={`hc-select w-36 ${projectType === "resourcepack" || projectType === "shader" || projectType === "datapack" ? "hidden" : ""}`}
             >
               {LOADER_FILTERS.map((l) => (
                 <option key={l.label} value={l.value}>
@@ -617,7 +718,7 @@ export function DiscoverPage({
           {searching ? (
             <div className="py-16 flex items-center justify-center gap-2.5 text-sm text-slate-400">
               <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
-              Querying Modrinth catalog...
+              Querying {platform === "curseforge" ? "CurseForge" : "Modrinth"} catalog...
             </div>
           ) : results.length === 0 ? (
             <div className="py-14 text-center hc-card">
@@ -632,6 +733,7 @@ export function DiscoverPage({
               {results.map((item) => {
                 const isInstalling = installingId === item.projectId;
                 const disablePackBtn = projectType === "modpack" && isImporting;
+                const TypeIcon = projectTypeIcon(projectType);
                 return (
                   <div
                     key={item.projectId}
@@ -646,11 +748,7 @@ export function DiscoverPage({
                         />
                       ) : (
                         <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-500/20 to-cyan-500/20 border border-hyper-border flex items-center justify-center text-emerald-400 shrink-0">
-                          {projectType === "modpack" ? (
-                            <Layers className="w-5 h-5" />
-                          ) : (
-                            <Package className="w-5 h-5" />
-                          )}
+                          <TypeIcon className="w-5 h-5" />
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
@@ -694,7 +792,11 @@ export function DiscoverPage({
                         ) : (
                           <>
                             <Download className="w-3.5 h-3.5" />
-                            {projectType === "modpack" ? "Install Pack" : "Install Mod"}
+                            {projectType === "modpack"
+                              ? t("discover.installPack")
+                              : projectType === "mod"
+                                ? t("discover.installMod")
+                                : t("discover.installAsset")}
                           </>
                         )}
                       </button>

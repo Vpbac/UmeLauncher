@@ -8,6 +8,9 @@ import {
   Download,
   Loader2,
   RotateCcw,
+  Image as ImageIcon,
+  Languages,
+  X,
 } from "lucide-react";
 import type {
   GcProfile,
@@ -18,11 +21,20 @@ import type {
 import { api } from "../api/safeTauri";
 import { extractErrorMessage, formatMb, getGcProfileMeta } from "../utils/format";
 import { useToast } from "../components/ToastProvider";
+import { setLanguage, useI18n, type Language } from "../i18n";
 
 interface SettingsPageProps {
   settings: LauncherSettings | null;
   systemSpecs: SystemSpecs | null;
   onSaveSettings: (next: LauncherSettings) => Promise<void>;
+  onPreviewBackground?: (
+    preview: {
+      imagePath: string | null;
+      brightness: number;
+      blur: number;
+      uiOpacity: number;
+    } | null
+  ) => void;
 }
 
 const GC_PROFILES: GcProfile[] = ["g1LowLatency", "shenandoah", "zgc", "aikar", "custom"];
@@ -31,15 +43,86 @@ export function SettingsPage({
   settings,
   systemSpecs,
   onSaveSettings,
+  onPreviewBackground,
 }: SettingsPageProps) {
   const { notify } = useToast();
+  const { t } = useI18n();
   const [draft, setDraft] = useState<LauncherSettings | null>(settings);
   const [javas, setJavas] = useState<JavaInstallation[]>([]);
   const [saving, setSaving] = useState(false);
+  const [backgroundPreview, setBackgroundPreview] = useState<string | null>(null);
+  const [pickingBackground, setPickingBackground] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  // Live-preview background image, brightness, blur, and UI opacity while editing.
+  useEffect(() => {
+    if (!onPreviewBackground) return;
+    onPreviewBackground({
+      imagePath: draft?.backgroundImagePath ?? null,
+      brightness: draft?.backgroundBrightness ?? 100,
+      blur: draft?.backgroundBlur ?? 0,
+      uiOpacity: draft?.backgroundOpacity ?? 70,
+    });
+  }, [
+    draft?.backgroundImagePath,
+    draft?.backgroundBrightness,
+    draft?.backgroundBlur,
+    draft?.backgroundOpacity,
+    onPreviewBackground,
+  ]);
+
+  // Leaving Settings without saving restores the persisted background.
+  useEffect(() => {
+    return () => onPreviewBackground?.(null);
+  }, [onPreviewBackground]);
+
+  // Load a preview of the persisted background for the preview swatch.
+  useEffect(() => {
+    const path = draft?.backgroundImagePath;
+    if (!path) {
+      setBackgroundPreview(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getBackgroundImageDataUrl(path)
+      .then((url) => {
+        if (!cancelled) setBackgroundPreview(url);
+      })
+      .catch(() => {
+        if (!cancelled) setBackgroundPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [draft?.backgroundImagePath]);
+
+  const handlePickBackground = async () => {
+    if (!draft) return;
+    setPickingBackground(true);
+    try {
+      const picked = await api.pickBackgroundImageFile();
+      if (!picked) return;
+      const storedPath = await api.saveBackgroundImage(picked);
+      setDraft({ ...draft, backgroundImagePath: storedPath });
+      const url = await api.getBackgroundImageDataUrl(storedPath);
+      setBackgroundPreview(url);
+      notify("Background image selected", {
+        description: "Save changes to apply it. The opacity slider controls how transparent the UI is over the image.",
+        variant: "success",
+      });
+    } catch (err) {
+      notify("Failed to set background image", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setPickingBackground(false);
+    }
+  };
 
   useEffect(() => {
     api
@@ -80,20 +163,23 @@ export function SettingsPage({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2.5">
             <Settings className="w-6 h-6 text-cyan-400" />
-            Launcher Settings
+            {t("settings.title")}
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Configure default memory, GC profile, directories, downloads, and OS-level FPS tweaks.
-          </p>
+          <p className="text-xs text-slate-400 mt-1">{t("settings.subtitle")}</p>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => settings && setDraft(settings)}
+            onClick={() => {
+              if (settings) {
+                setDraft(settings);
+                setLanguage(settings.language);
+              }
+            }}
             className="hc-btn-secondary text-xs"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Reset
+            {t("common.reset")}
           </button>
           <button
             type="button"
@@ -102,12 +188,185 @@ export function SettingsPage({
             className="hc-btn-primary text-xs"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            Save Changes
+            {saving ? t("common.saving") : t("common.save")}
           </button>
         </div>
       </header>
 
       <form onSubmit={handleSave} className="flex-1 overflow-y-auto px-7 py-6 space-y-6 max-w-4xl">
+        {/* Appearance & Language */}
+        <section className="hc-card p-5 space-y-4">
+          <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+            <ImageIcon className="w-4 h-4 text-fuchsia-400" />
+            {t("settings.appearance")}
+          </h2>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              <Languages className="w-3.5 h-3.5 inline-block mr-1.5 text-cyan-400" />
+              {t("settings.language")}
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: "vi", label: t("settings.languageVi"), flag: "🇻🇳" },
+                  { id: "en", label: t("settings.languageEn"), flag: "🇺🇸" },
+                ] as { id: Language; label: string; flag: string }[]
+              ).map((option) => {
+                const active = (draft.language ?? "vi") === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => {
+                      setDraft({ ...draft, language: option.id });
+                      setLanguage(option.id);
+                    }}
+                    className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
+                      active
+                        ? "bg-emerald-500/10 border-emerald-500/50 text-emerald-200"
+                        : "bg-hyper-bg/60 border-hyper-border text-slate-400 hover:text-slate-100"
+                    }`}
+                  >
+                    <span className="text-base leading-none">{option.flag}</span>
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pt-1">
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              {t("settings.background")}
+            </label>
+            <div className="flex items-stretch gap-3">
+              <div
+                className="w-36 h-20 rounded-xl border border-hyper-border bg-hyper-bg/70 overflow-hidden flex items-center justify-center shrink-0"
+                style={
+                  backgroundPreview
+                    ? {
+                        backgroundImage: `url("${backgroundPreview}")`,
+                        backgroundSize: "cover",
+                        backgroundPosition: "center",
+                        filter: `blur(${(draft.backgroundBlur ?? 0) * 0.4}px) brightness(${
+                          (draft.backgroundBrightness ?? 100) / 100
+                        })`,
+                      }
+                    : undefined
+                }
+              >
+                {!backgroundPreview && (
+                  <ImageIcon className="w-6 h-6 text-slate-600" />
+                )}
+              </div>
+              <div className="flex flex-col justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={handlePickBackground}
+                  disabled={pickingBackground}
+                  className="hc-btn-secondary text-xs"
+                >
+                  {pickingBackground ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5" />
+                  )}
+                  {t("settings.backgroundChoose")}
+                </button>
+                {draft.backgroundImagePath && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft({ ...draft, backgroundImagePath: null });
+                      setBackgroundPreview(null);
+                    }}
+                    className="hc-btn-secondary text-xs hover:text-red-400 hover:border-red-500/40"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    {t("settings.backgroundClear")}
+                  </button>
+                )}
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
+              {t("settings.backgroundHelp")}
+            </p>
+          </div>
+
+          <div className={`space-y-1.5 ${draft.backgroundImagePath ? "" : "opacity-50"}`}>
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-300 font-medium">{t("settings.brightness")}</span>
+              <span className="font-mono text-emerald-400 font-bold">
+                {Math.round(draft.backgroundBrightness ?? 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              disabled={!draft.backgroundImagePath}
+              value={draft.backgroundBrightness ?? 100}
+              onChange={(e) =>
+                setDraft({ ...draft, backgroundBrightness: Number(e.target.value) })
+              }
+              className="w-full hc-slider disabled:cursor-not-allowed"
+            />
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              {t("settings.brightnessHelp")}
+            </p>
+          </div>
+
+          <div className={`space-y-1.5 ${draft.backgroundImagePath ? "" : "opacity-50"}`}>
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-300 font-medium">{t("settings.blur")}</span>
+              <span className="font-mono text-emerald-400 font-bold">
+                {Math.round(draft.backgroundBlur ?? 0)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              disabled={!draft.backgroundImagePath}
+              value={draft.backgroundBlur ?? 0}
+              onChange={(e) =>
+                setDraft({ ...draft, backgroundBlur: Number(e.target.value) })
+              }
+              className="w-full hc-slider disabled:cursor-not-allowed"
+            />
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              {t("settings.blurHelp")}
+            </p>
+          </div>
+
+          <div className={`space-y-1.5 ${draft.backgroundImagePath ? "" : "opacity-50"}`}>
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-300 font-medium">{t("settings.opacity")}</span>
+              <span className="font-mono text-emerald-400 font-bold">
+                {Math.round(draft.backgroundOpacity ?? 70)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={10}
+              max={100}
+              step={5}
+              disabled={!draft.backgroundImagePath}
+              value={draft.backgroundOpacity ?? 70}
+              onChange={(e) =>
+                setDraft({ ...draft, backgroundOpacity: Number(e.target.value) })
+              }
+              className="w-full hc-slider disabled:cursor-not-allowed"
+            />
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              {t("settings.opacityHelp")}
+            </p>
+          </div>
+        </section>
+
         {/* Directories & Java */}
         <section className="hc-card p-5 space-y-4">
           <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">

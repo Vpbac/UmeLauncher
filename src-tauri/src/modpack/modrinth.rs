@@ -156,8 +156,16 @@ pub async fn search_modrinth(
     if let Some(ver) = mc_version.map(str::trim).filter(|s| !s.is_empty()) {
         facets.push(vec![format!("versions:{}", ver)]);
     }
-    if let Some(ldr) = loader.and_then(loader_to_modrinth_slug) {
-        facets.push(vec![format!("categories:{}", ldr)]);
+    // Loader facets only apply to mods and modpacks. Resource packs, shaders, and datapacks
+    // are loader-agnostic; filtering them by loader would hide every result.
+    let loader_applicable = !matches!(
+        project_type.map(str::trim),
+        Some("resourcepack") | Some("shader") | Some("datapack")
+    );
+    if loader_applicable {
+        if let Some(ldr) = loader.and_then(loader_to_modrinth_slug) {
+            facets.push(vec![format!("categories:{}", ldr)]);
+        }
     }
 
     let limit_val = limit.unwrap_or(20).clamp(1, 100);
@@ -427,6 +435,30 @@ pub async fn install_modrinth_mod(
     project_id: &str,
     version_id: Option<&str>,
 ) -> Result<InstalledMod> {
+    install_modrinth_asset(
+        storage,
+        http_client,
+        instance_id,
+        project_id,
+        version_id,
+        "mod",
+        None,
+    )
+    .await
+}
+
+/// Installs a Modrinth resource pack, shader pack, datapack, or mod into the correct game folder.
+/// Datapacks are placed in the selected world's `datapacks` folder because vanilla Minecraft
+/// only loads them per-world.
+pub async fn install_modrinth_asset(
+    storage: &Storage,
+    http_client: &reqwest::Client,
+    instance_id: &str,
+    project_id: &str,
+    version_id: Option<&str>,
+    asset_type: &str,
+    world: Option<&str>,
+) -> Result<InstalledMod> {
     let instance = storage
         .get_instance(instance_id)
         .with_context(|| format!("Instance not found: {}", instance_id))?;
@@ -438,21 +470,78 @@ pub async fn install_modrinth_mod(
             http_client,
             project_id,
             Some(&instance.mc_version),
-            Some(instance.loader),
+            if asset_type == "mod" { Some(instance.loader) } else { None },
         )
         .await?;
         pick_best_version(versions).with_context(|| {
             format!(
-                "No compatible Modrinth version of '{}' found for MC {} ({:?})",
-                project_id, instance.mc_version, instance.loader
+                "No compatible Modrinth version of '{}' found for MC {}",
+                project_id, instance.mc_version
             )
         })?
     };
 
-    let mods_dir = PathBuf::from(&instance.game_dir).join("mods");
+    let file = version
+        .files
+        .iter()
+        .find(|f| f.primary)
+        .or_else(|| version.files.first())
+        .context("Modrinth version contains no downloadable files")?;
+
+    let safe_fname = PathBuf::from(&file.filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download.bin")
+        .to_string();
+
+    let game_dir = PathBuf::from(&instance.game_dir);
+    let target_dir = match asset_type {
+        "resourcepack" => game_dir.join("resourcepacks"),
+        "shader" => game_dir.join("shaderpacks"),
+        "datapack" => {
+            let world = world
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .context("Chọn một world để cài datapack")?;
+            if world.contains('/') || world.contains('\\') || world.contains("..") {
+                anyhow::bail!("Tên world không hợp lệ: {}", world);
+            }
+            game_dir.join("saves").join(world).join("datapacks")
+        }
+        _ => game_dir.join("mods"),
+    };
+    fs::create_dir_all(&target_dir)
+        .with_context(|| format!("Failed to create {}", target_dir.display()))?;
+
+    let dest = safe_join_relative(&target_dir, &safe_fname)?;
     let cache_dir = storage.cache_dir();
-    download_mod_version_to_dir(http_client, &mods_dir, &cache_dir, &version).await
+    download_file_streaming_cached(
+        http_client,
+        &file.url,
+        &dest,
+        file.sha1.as_deref(),
+        file.sha512.as_deref(),
+        Some(&cache_dir),
+        None,
+    )
+    .await?;
+
+    let size_bytes = fs::metadata(&dest).map(|m| m.len()).unwrap_or(file.size);
+    Ok(InstalledMod {
+        filename: safe_fname,
+        name: if version.name.trim().is_empty() {
+            project_id.to_string()
+        } else {
+            version.name.clone()
+        },
+        enabled: true,
+        size_bytes,
+        path: dest.to_string_lossy().to_string(),
+        mod_id: None,
+        version: Some(version.version_number.clone()),
+    })
 }
+
 
 /// Collects lowercased filenames of all active `.jar` files in `mods_dir`.
 pub fn collect_existing_mod_filenames(mods_dir: &std::path::Path) -> Vec<String> {

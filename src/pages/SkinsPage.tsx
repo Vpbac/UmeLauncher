@@ -10,12 +10,15 @@ import {
   RotateCcw,
   Sparkles,
   User,
+  Flag,
+  Trash2,
 } from "lucide-react";
 import type { Account, LauncherSettings } from "../types/launcher";
 import { api } from "../api/safeTauri";
 import { extractErrorMessage } from "../utils/format";
 import { useToast } from "../components/ToastProvider";
 import { SkinPreview } from "../components/SkinPreview";
+import { useI18n } from "../i18n";
 
 interface SkinsPageProps {
   accounts: Account[];
@@ -29,7 +32,7 @@ interface SkinsPageProps {
   onGoAccounts: () => void;
 }
 
-type SkinSubTab = "username" | "upload" | "sync";
+type SkinSubTab = "username" | "upload" | "cape" | "sync";
 
 const PLATFORM_PILLS: { id: string; label: string }[] = [
   { id: "auto", label: "Auto" },
@@ -94,6 +97,7 @@ export function SkinsPage({
   onGoAccounts,
 }: SkinsPageProps) {
   const { notify } = useToast();
+  const { t } = useI18n();
 
   const account =
     accounts.find((a) => a.id === selectedAccountId) ?? accounts[0] ?? null;
@@ -118,6 +122,33 @@ export function SkinsPage({
 
   // Sync settings state
   const [savingSync, setSavingSync] = useState(false);
+
+  // Cape state
+  const [stagedCapePath, setStagedCapePath] = useState<string | null>(null);
+  const [capeDataUrl, setCapeDataUrl] = useState<string | null>(null);
+  const [savingCape, setSavingCape] = useState(false);
+
+  // Load the saved cape texture of the selected account onto the cape stage.
+  useEffect(() => {
+    if (!account || !account.capePath) {
+      setStagedCapePath(account?.capePath ?? null);
+      setCapeDataUrl(null);
+      return;
+    }
+    setStagedCapePath(account.capePath);
+    let cancelled = false;
+    api
+      .getCapeDataUrl(account.capePath)
+      .then((url) => {
+        if (!cancelled) setCapeDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setCapeDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [account?.id, account?.capePath]);
 
   // Load selected account's saved local skin onto the stage
   useEffect(() => {
@@ -292,6 +323,72 @@ export function SkinsPage({
     }
   };
 
+  const handleChooseCape = async () => {
+    try {
+      const picked = await api.pickCapePngFile();
+      if (!picked) return;
+      const dataUrl = await api.getCapeDataUrl(picked);
+      if (!dataUrl) {
+        notify("Invalid cape PNG file", {
+          description: "Please select a valid 64×32 cape texture PNG.",
+          variant: "error",
+        });
+        return;
+      }
+      setStagedCapePath(picked);
+      setCapeDataUrl(dataUrl);
+    } catch (err) {
+      notify("Failed to load cape PNG", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    }
+  };
+
+  const handleApplyCape = async () => {
+    if (!account || !stagedCapePath) return;
+    setSavingCape(true);
+    try {
+      const updated = await api.setAccountCape(account.id, stagedCapePath);
+      onAccountUpdated(updated);
+      const url = updated.capePath
+        ? await api.getCapeDataUrl(updated.capePath).catch(() => capeDataUrl)
+        : null;
+      setCapeDataUrl(url);
+      setStagedCapePath(updated.capePath ?? null);
+      notify(`Applied cape to ${updated.username}`, {
+        description: "It will be copied to CustomSkinLoader/LocalSkin/capes at launch.",
+        variant: "success",
+      });
+    } catch (err) {
+      notify("Failed to apply cape", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setSavingCape(false);
+    }
+  };
+
+  const handleRemoveCape = async () => {
+    if (!account) return;
+    setSavingCape(true);
+    try {
+      const updated = await api.setAccountCape(account.id, null);
+      onAccountUpdated(updated);
+      setStagedCapePath(null);
+      setCapeDataUrl(null);
+      notify(`Removed cape from ${updated.username}`, { variant: "info" });
+    } catch (err) {
+      notify("Failed to remove cape", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setSavingCape(false);
+    }
+  };
+
   const handleToggleSync = async (enabled: boolean) => {
     if (!settings) return;
     setSavingSync(true);
@@ -348,16 +445,14 @@ export function SkinsPage({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-100 flex items-center gap-2.5">
             <Shirt className="w-6 h-6 text-emerald-400" />
-            Skins
+            {t("skins.title")}
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Preview, apply, and sync your Minecraft skin in-game — clean &amp; instant.
-          </p>
+          <p className="text-xs text-slate-400 mt-1">{t("skins.subtitle")}</p>
         </div>
 
         {/* Account Selector Pill */}
         <div className="flex items-center gap-2.5">
-          <span className="text-xs text-slate-400">Profile:</span>
+          <span className="text-xs text-slate-400">{t("skins.profile")}:</span>
           <select
             value={account.id}
             onChange={(e) => onSelectAccount(e.target.value)}
@@ -465,11 +560,12 @@ export function SkinsPage({
           <section className="lg:col-span-7 hc-card p-6 flex flex-col justify-between gap-6">
             <div className="space-y-6">
               {/* Segmented Tab Switcher */}
-              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-hyper-bg border border-hyper-border">
+              <div className="grid grid-cols-4 gap-1.5 p-1 rounded-xl bg-hyper-bg border border-hyper-border">
                 {[
-                  { id: "username" as const, label: "By Username", icon: Search },
-                  { id: "upload" as const, label: "Upload PNG", icon: Upload },
-                  { id: "sync" as const, label: "In-Game Sync", icon: Globe },
+                  { id: "username" as const, label: t("skins.tabUsername"), icon: Search },
+                  { id: "upload" as const, label: t("skins.tabUpload"), icon: Upload },
+                  { id: "cape" as const, label: t("skins.tabCape"), icon: Flag },
+                  { id: "sync" as const, label: t("skins.tabSync"), icon: Globe },
                 ].map((tab) => {
                   const Icon = tab.icon;
                   const active = subTab === tab.id;
@@ -633,7 +729,105 @@ export function SkinsPage({
                 </div>
               )}
 
-              {/* TAB 3: IN-GAME SYNC */}
+              {/* TAB 3: CAPE */}
+              {subTab === "cape" && (
+                <div className="space-y-5">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-100">
+                      {t("skins.tabCape")}
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-1">{t("skins.capeHelp")}</p>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-center gap-5">
+                    {/* Cape texture crop (front + back planes of the 64×32 texture) */}
+                    <div className="flex items-center gap-3">
+                      {[
+                        { label: "Front", offsetX: 1 },
+                        { label: "Back", offsetX: 12 },
+                      ].map((plane) => (
+                        <div key={plane.label} className="text-center space-y-1.5">
+                          <div
+                            className="w-[100px] h-[160px] rounded-lg border border-hyper-border bg-hyper-bg/70 shadow-inner"
+                            style={
+                              capeDataUrl
+                                ? {
+                                    backgroundImage: `url("${capeDataUrl}")`,
+                                    backgroundSize: "640px 320px",
+                                    backgroundPosition: `-${plane.offsetX * 10}px -10px`,
+                                    imageRendering: "pixelated",
+                                  }
+                                : undefined
+                            }
+                          >
+                            {!capeDataUrl && (
+                              <div className="w-full h-full flex items-center justify-center text-slate-600">
+                                <Flag className="w-7 h-7" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-500">{plane.label}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex-1 w-full space-y-2.5">
+                      <button
+                        type="button"
+                        onClick={handleChooseCape}
+                        className="w-full py-5 px-4 rounded-xl border-2 border-dashed border-hyper-border hover:border-emerald-400/60 bg-hyper-bg/60 hover:bg-hyper-bg transition-all flex items-center justify-center gap-2.5 group"
+                      >
+                        <Upload className="w-5 h-5 text-emerald-400 group-hover:scale-105 transition-transform" />
+                        <span className="text-xs font-semibold text-slate-200">
+                          {stagedCapePath ? "Choose a different cape PNG" : "Choose cape PNG (64×32)"}
+                        </span>
+                      </button>
+
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={handleApplyCape}
+                          disabled={savingCape || !stagedCapePath}
+                          className="hc-btn-primary flex-1 justify-center text-xs"
+                        >
+                          {savingCape ? (
+                            <>
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              {t("common.saving")}
+                            </>
+                          ) : (
+                            <>
+                              <Check className="w-4 h-4" />
+                              {t("skins.applyCape")}
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleRemoveCape}
+                          disabled={savingCape || (!account.capePath && !stagedCapePath)}
+                          className="hc-btn-secondary text-xs hover:text-red-400 hover:border-red-500/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {t("skins.removeCape")}
+                        </button>
+                      </div>
+
+                      <p className="text-[11px] text-slate-500">
+                        {stagedCapePath ?? t("skins.noCape")}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-amber-500/5 border border-amber-500/25 text-[11px] text-slate-400 leading-relaxed">
+                    Cape textures are local (CustomSkinLoader). Servers or launchers that do not
+                    support CustomSkinLoader capes will still show the cape from your Microsoft
+                    profile, if you own one.
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 4: IN-GAME SYNC */}
               {subTab === "sync" && (
                 <div className="space-y-5">
                   <div>
@@ -732,7 +926,7 @@ export function SkinsPage({
             </div>
 
             {/* Bottom Action Bar (for Username & Upload tabs) */}
-            {subTab !== "sync" && (
+            {subTab !== "sync" && subTab !== "cape" && (
               <div className="pt-4 border-t border-hyper-border flex items-center justify-between gap-3 flex-wrap">
                 <button
                   type="button"
@@ -741,7 +935,7 @@ export function SkinsPage({
                   className="hc-btn-secondary text-xs"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Reset to Default
+                  {t("skins.resetDefault")}
                 </button>
 
                 <button
@@ -753,12 +947,12 @@ export function SkinsPage({
                   {applying ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      Applying...
+                      {t("common.saving")}
                     </>
                   ) : (
                     <>
                       <Check className="w-4 h-4" />
-                      Apply Skin
+                      {t("skins.applySkin")}
                     </>
                   )}
                 </button>

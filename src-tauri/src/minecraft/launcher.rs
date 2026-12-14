@@ -21,7 +21,8 @@ use crate::minecraft::manifest::{
 };
 use crate::minecraft::versions::{fetch_piston_manifest, list_loader_versions_impl};
 use crate::models::{
-    Account, Instance, JvmFlagsRequest, LaunchResult, LauncherSettings, LogEntry, ModLoader,
+    Account, AccountType, Instance, JvmFlagsRequest, LaunchResult, LauncherSettings, LogEntry,
+    ModLoader,
 };
 use crate::optimizer::{
     build_jvm_flags_for_java, detect_java_installations_sync, elevate_process_priority,
@@ -119,7 +120,12 @@ async fn launch_instance_inner(
 ) -> Result<LaunchResult> {
 
     let settings = state.storage.get_settings();
-    let account = resolve_offline_account(state, account_id, &settings)?;
+    let mut account = resolve_offline_account(state, account_id, &settings)?;
+    if account.account_type == AccountType::Microsoft {
+        account = crate::auth::ensure_fresh_account(&state.storage, &state.http_client, &account)
+            .await
+            .context("Không làm mới được phiên đăng nhập Microsoft")?;
+    }
 
     // Reset log buffer for fresh launch
     {
@@ -250,6 +256,7 @@ async fn launch_instance_inner(
         let acc_user = account.username.clone();
         let acc_skin = account.skin_path.clone();
         let acc_model = account.skin_model.clone();
+        let acc_cape = account.cape_path.clone();
         let providers = settings.skin_providers.clone();
         match tokio::task::spawn_blocking(move || {
             crate::skins::write_custom_skin_loader_local_config(
@@ -257,6 +264,7 @@ async fn launch_instance_inner(
                 &acc_user,
                 acc_skin.as_deref(),
                 acc_model.as_deref(),
+                acc_cape.as_deref(),
                 &providers,
             )
         })
@@ -655,10 +663,23 @@ async fn launch_instance_inner(
     vars.insert("game_assets", assets_dir.to_string_lossy().to_string());
     vars.insert("assets_index_name", asset_index_id.clone());
     vars.insert("auth_uuid", account.uuid.replace('-', ""));
-    vars.insert("auth_access_token", "0".to_string());
-    vars.insert("clientid", "0".to_string());
-    vars.insert("auth_xuid", "0".to_string());
-    vars.insert("user_type", "legacy".to_string());
+    if account.account_type == AccountType::Microsoft {
+        vars.insert(
+            "auth_access_token",
+            account.access_token.clone().unwrap_or_default(),
+        );
+        vars.insert("clientid", "0".to_string());
+        vars.insert(
+            "auth_xuid",
+            account.xuid.clone().unwrap_or_else(|| "0".to_string()),
+        );
+        vars.insert("user_type", "msa".to_string());
+    } else {
+        vars.insert("auth_access_token", "0".to_string());
+        vars.insert("clientid", "0".to_string());
+        vars.insert("auth_xuid", "0".to_string());
+        vars.insert("user_type", "legacy".to_string());
+    }
     vars.insert("version_type", "UmeLauncher".to_string());
     vars.insert("user_properties", "{}".to_string());
     vars.insert("natives_directory", natives_str.clone());
@@ -1717,6 +1738,11 @@ mod tests {
             enable_discord_rpc: false,
             discord_client_id: None,
             curseforge_api_key: None,
+            language: "vi".to_string(),
+            background_image_path: None,
+            background_opacity: 70,
+            background_brightness: 100,
+            background_blur: 0,
         };
         let mut inst = Instance {
             id: "i1".to_string(),

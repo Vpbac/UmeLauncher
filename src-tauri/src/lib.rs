@@ -1,3 +1,5 @@
+pub mod auth;
+pub mod background;
 pub mod discord_rpc;
 pub mod minecraft;
 pub mod models;
@@ -15,8 +17,8 @@ use tokio::sync::Mutex;
 
 use crate::discord_rpc::DiscordRpcManager;
 use crate::models::{
-    Account, CreateInstanceRequest, Instance, LauncherSettings, LogEntry, ResolvedSkin,
-    UpdateInstanceRequest,
+    Account, CreateInstanceRequest, Instance, LauncherSettings, LogEntry, MicrosoftDeviceCode,
+    ResolvedSkin, UpdateInstanceRequest,
 };
 use crate::storage::Storage;
 
@@ -34,6 +36,7 @@ pub struct AppState {
     pub launching_instances: Arc<Mutex<HashSet<String>>>,
     pub instance_logs: Arc<Mutex<HashMap<String, Vec<LogEntry>>>>,
     pub discord_rpc: Arc<DiscordRpcManager>,
+    pub microsoft_flows: Arc<Mutex<HashMap<String, auth::PendingDeviceFlow>>>,
 }
 
 impl AppState {
@@ -60,6 +63,7 @@ impl AppState {
             launching_instances: Arc::new(Mutex::new(HashSet::new())),
             instance_logs: Arc::new(Mutex::new(HashMap::new())),
             discord_rpc,
+            microsoft_flows: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 }
@@ -154,6 +158,94 @@ fn set_account_skin(
 #[tauri::command]
 fn get_local_skin_data_url(skin_path: String) -> Result<Option<String>, String> {
     skins::read_local_skin_data_url(&skin_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_account_cape(
+    state: State<'_, AppState>,
+    account_id: String,
+    cape_path: Option<String>,
+) -> Result<Account, String> {
+    let persisted_path = match cape_path.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(src) => Some(
+            skins::copy_cape_to_account_storage(state.storage.base_dir(), &account_id, src)
+                .map_err(|e| e.to_string())?,
+        ),
+        None => None,
+    };
+    let source = persisted_path.as_ref().map(|_| "local".to_string());
+    state
+        .storage
+        .set_account_cape(&account_id, persisted_path, source)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_cape_data_url(cape_path: String) -> Result<Option<String>, String> {
+    skins::read_local_skin_data_url(&cape_path).map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// Microsoft (Premium) Account Login
+// ============================================================================
+
+#[tauri::command]
+async fn start_microsoft_login(
+    state: State<'_, AppState>,
+) -> Result<MicrosoftDeviceCode, String> {
+    let (code, flow) = auth::start_device_code(&state.http_client)
+        .await
+        .map_err(|e| e.to_string())?;
+    state
+        .microsoft_flows
+        .lock()
+        .await
+        .insert(code.flow_id.clone(), flow);
+    Ok(code)
+}
+
+#[tauri::command]
+async fn poll_microsoft_login(
+    state: State<'_, AppState>,
+    flow_id: String,
+) -> Result<auth::MicrosoftPollResult, String> {
+    let flow = state
+        .microsoft_flows
+        .lock()
+        .await
+        .get(&flow_id)
+        .cloned()
+        .ok_or_else(|| "Phiên đăng nhập Microsoft không tồn tại hoặc đã kết thúc".to_string())?;
+
+    let result = auth::poll_device_code(&state.storage, &state.http_client, &flow)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if result.status != "pending" {
+        state.microsoft_flows.lock().await.remove(&flow_id);
+    }
+    if let Some(ref account) = result.account {
+        let _ = state.storage.set_active_account(Some(account.id.clone()));
+    }
+    Ok(result)
+}
+
+// ============================================================================
+// Background Image
+// ============================================================================
+
+#[tauri::command]
+fn save_background_image(
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<String, String> {
+    background::save_background_image(state.storage.base_dir(), &source_path)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_background_image_data_url(image_path: String) -> Result<Option<String>, String> {
+    background::read_image_data_url(&image_path).map_err(|e| e.to_string())
 }
 
 // ============================================================================
@@ -278,6 +370,14 @@ pub fn run() {
             resolve_player_skin,
             set_account_skin,
             get_local_skin_data_url,
+            set_account_cape,
+            get_cape_data_url,
+            // Microsoft premium login
+            start_microsoft_login,
+            poll_microsoft_login,
+            // Background image
+            save_background_image,
+            get_background_image_data_url,
             // Instances & Settings
             list_instances,
             create_instance,
@@ -305,13 +405,18 @@ pub fn run() {
             modpack::get_modrinth_versions,
             modpack::install_modrinth_modpack,
             modpack::install_modrinth_mod,
+            modpack::install_modrinth_asset,
             modpack::search_curseforge,
             modpack::install_curseforge_mod,
+            modpack::install_curseforge_asset,
             modpack::install_curseforge_modpack,
             modpack::install_fps_mod_pack,
             modpack::list_instance_mods,
             modpack::toggle_instance_mod,
             modpack::remove_instance_mod,
+            modpack::list_instance_worlds,
+            modpack::check_mod_updates,
+            modpack::apply_mod_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running UmeLauncher");

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Account,
+  AssetType,
   CreateInstanceRequest,
   InstalledMod,
   Instance,
@@ -12,10 +13,13 @@ import type {
   LoaderVersionInfo,
   LogEntry,
   McVersionInfo,
+  MicrosoftDeviceCode,
+  MicrosoftPollResult,
   ModLoader,
   ModpackImportResult,
   ModrinthSearchResponse,
   ModrinthVersion,
+  ModUpdateCheckResult,
   PrelaunchOptimizationResult,
   RecommendedFpsMod,
   ResolvedSkin,
@@ -77,6 +81,41 @@ export function setAccountSkin(
 
 export function getLocalSkinDataUrl(skinPath: string): Promise<string | null> {
   return invoke<string | null>("get_local_skin_data_url", { skinPath });
+}
+
+export function setAccountCape(
+  accountId: string,
+  capePath: string | null
+): Promise<Account> {
+  return invoke<Account>("set_account_cape", { accountId, capePath });
+}
+
+export function getCapeDataUrl(capePath: string): Promise<string | null> {
+  return invoke<string | null>("get_cape_data_url", { capePath });
+}
+
+// ============================================================================
+// Microsoft Premium Login
+// ============================================================================
+
+export function startMicrosoftLogin(): Promise<MicrosoftDeviceCode> {
+  return invoke<MicrosoftDeviceCode>("start_microsoft_login");
+}
+
+export function pollMicrosoftLogin(flowId: string): Promise<MicrosoftPollResult> {
+  return invoke<MicrosoftPollResult>("poll_microsoft_login", { flowId });
+}
+
+// ============================================================================
+// Background Image
+// ============================================================================
+
+export function saveBackgroundImage(sourcePath: string): Promise<string> {
+  return invoke<string>("save_background_image", { sourcePath });
+}
+
+export function getBackgroundImageDataUrl(imagePath: string): Promise<string | null> {
+  return invoke<string | null>("get_background_image_data_url", { imagePath });
 }
 
 // ============================================================================
@@ -264,6 +303,62 @@ export function installModrinthMod(
     instanceId,
     projectId,
     versionId: versionId ?? null,
+  });
+}
+
+export function installModrinthAsset(
+  instanceId: string,
+  projectId: string,
+  versionId: string | null,
+  assetType: AssetType,
+  world?: string | null
+): Promise<InstalledMod> {
+  return invoke<InstalledMod>("install_modrinth_asset", {
+    instanceId,
+    projectId,
+    versionId: versionId ?? null,
+    assetType,
+    world: world ?? null,
+  });
+}
+
+export function installCurseForgeAsset(
+  instanceId: string,
+  projectId: number,
+  fileId: number | null,
+  assetType: AssetType,
+  world?: string | null
+): Promise<InstalledMod> {
+  return invoke<InstalledMod>("install_curseforge_asset", {
+    instanceId,
+    projectId,
+    fileId: fileId ?? null,
+    assetType,
+    world: world ?? null,
+  });
+}
+
+export function listInstanceWorlds(instanceId: string): Promise<string[]> {
+  return invoke<string[]>("list_instance_worlds", { instanceId });
+}
+
+export function checkModUpdates(instanceId: string): Promise<ModUpdateCheckResult> {
+  return invoke<ModUpdateCheckResult>("check_mod_updates", { instanceId });
+}
+
+export function applyModUpdate(params: {
+  instanceId: string;
+  currentFilename: string;
+  newFilename: string;
+  downloadUrls: string[];
+  sha1?: string | null;
+}): Promise<InstalledMod> {
+  return invoke<InstalledMod>("apply_mod_update", {
+    instanceId: params.instanceId,
+    currentFilename: params.currentFilename,
+    newFilename: params.newFilename,
+    downloadUrls: params.downloadUrls,
+    sha1: params.sha1 ?? null,
   });
 }
 

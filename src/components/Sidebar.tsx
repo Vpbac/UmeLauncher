@@ -15,6 +15,7 @@ import {
 import type { Account, SystemSpecs } from "../types/launcher";
 import { formatMb } from "../utils/format";
 import { SkinPreview } from "./SkinPreview";
+import { useI18n } from "../i18n";
 
 export type NavTab = "instances" | "discover" | "optimizer" | "accounts" | "skins" | "settings";
 
@@ -31,13 +32,18 @@ interface SidebarProps {
   instanceCount: number;
 }
 
-const NAV_ITEMS: { id: NavTab; label: string; sublabel: string; icon: typeof Boxes }[] = [
-  { id: "instances", label: "Instances", sublabel: "Play & Profiles", icon: Boxes },
-  { id: "discover", label: "Discover & Import", sublabel: "Modpacks & Mods", icon: Compass },
-  { id: "optimizer", label: "FPS Optimizer", sublabel: "JVM, Java & OS", icon: Cpu },
-  { id: "accounts", label: "Accounts", sublabel: "Offline Profiles", icon: Users },
-  { id: "skins", label: "Skins", sublabel: "Character & Sync", icon: Shirt },
-  { id: "settings", label: "Settings", sublabel: "Launcher Config", icon: Settings },
+const NAV_ITEMS: {
+  id: NavTab;
+  labelKey: string;
+  sublabelKey: string;
+  icon: typeof Boxes;
+}[] = [
+  { id: "instances", labelKey: "nav.instances", sublabelKey: "nav.instancesSub", icon: Boxes },
+  { id: "discover", labelKey: "nav.discover", sublabelKey: "nav.discoverSub", icon: Compass },
+  { id: "optimizer", labelKey: "nav.optimizer", sublabelKey: "nav.optimizerSub", icon: Cpu },
+  { id: "accounts", labelKey: "nav.accounts", sublabelKey: "nav.accountsSub", icon: Users },
+  { id: "skins", labelKey: "nav.skins", sublabelKey: "nav.skinsSub", icon: Shirt },
+  { id: "settings", labelKey: "nav.settings", sublabelKey: "nav.settingsSub", icon: Settings },
 ];
 
 export function Sidebar({
@@ -52,6 +58,7 @@ export function Sidebar({
   runningCount,
   instanceCount,
 }: SidebarProps) {
+  const { t } = useI18n();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [quickUsername, setQuickUsername] = useState("");
   const [creating, setCreating] = useState(false);
@@ -142,8 +149,10 @@ export function Sidebar({
                   }`}
                 />
                 <div className="flex-1 min-w-0">
-                  <div className="text-sm font-semibold leading-tight truncate">{item.label}</div>
-                  <div className="text-[11px] text-slate-500 truncate">{item.sublabel}</div>
+                  <div className="text-sm font-semibold leading-tight truncate">
+                    {t(item.labelKey)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">{t(item.sublabelKey)}</div>
                 </div>
                 {item.id === "instances" && (
                   <span
@@ -201,11 +210,13 @@ export function Sidebar({
           {accountMenuOpen && (
             <div className="absolute bottom-full left-0 right-0 mb-2 p-2.5 rounded-xl bg-hyper-panel border border-hyper-border shadow-2xl z-30">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1.5 mb-1.5">
-                Offline Profiles
+                {t("accounts.offlineProfiles")}
               </div>
               <div className="max-h-40 overflow-y-auto space-y-1">
                 {accounts.length === 0 ? (
-                  <div className="text-xs text-slate-500 px-2 py-2">No offline profile yet</div>
+                  <div className="text-xs text-slate-500 px-2 py-2">
+                    {t("accounts.noOffline")}
+                  </div>
                 ) : (
                   accounts.map((acc) => {
                     const isSelected = activeAccount?.id === acc.id;
@@ -243,7 +254,7 @@ export function Sidebar({
                   type="text"
                   value={quickUsername}
                   onChange={(e) => setQuickUsername(e.target.value)}
-                  placeholder="New offline name..."
+                  placeholder={t("accounts.newOfflineName")}
                   maxLength={16}
                   className="hc-input py-1.5 px-2 text-xs"
                 />
@@ -251,7 +262,7 @@ export function Sidebar({
                   type="submit"
                   disabled={creating || quickUsername.trim().length < 3}
                   className="hc-btn-primary px-2.5 py-1.5 text-xs shrink-0"
-                  title="Add Offline Account"
+                  title={t("accounts.addOfflineAccount")}
                 >
                   <Plus className="w-3.5 h-3.5" />
                 </button>

@@ -33,7 +33,7 @@ pub fn resolve_curseforge_api_key(storage: &Storage) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn loader_to_cf_id(loader: ModLoader) -> Option<u32> {
+pub(crate) fn loader_to_cf_id(loader: ModLoader) -> Option<u32> {
     match loader {
         ModLoader::Forge => Some(1),
         ModLoader::Fabric => Some(4),
@@ -225,6 +225,7 @@ pub async fn search_curseforge(
         "modpack" => 4471,
         "resourcepack" => 12,
         "shader" => 6552,
+        "datapack" => 6945,
         _ => 6, // Mods
     };
 
@@ -248,8 +249,11 @@ pub async fn search_curseforge(
     if let Some(mc) = mc_version.map(str::trim).filter(|s| !s.is_empty()) {
         req = req.query(&[("gameVersion", mc)]);
     }
-    if let Some(ldr) = loader.and_then(loader_to_cf_id) {
-        req = req.query(&[("modLoaderType", &ldr.to_string())]);
+    let loader_applicable = !matches!(ptype, "resourcepack" | "shader" | "datapack");
+    if loader_applicable {
+        if let Some(ldr) = loader.and_then(loader_to_cf_id) {
+            req = req.query(&[("modLoaderType", &ldr.to_string())]);
+        }
     }
 
     let resp = req
@@ -633,6 +637,92 @@ pub async fn install_curseforge_mod(
     };
 
     mods::inspect_mod_file(&final_dest)
+}
+
+/// Installs a CurseForge resource pack, shader, datapack, or mod into an explicit target folder.
+pub async fn install_curseforge_asset(
+    storage: &Storage,
+    client: &reqwest::Client,
+    instance_id: &str,
+    project_id: u64,
+    file_id: Option<u64>,
+    asset_type: &str,
+    world: Option<&str>,
+) -> Result<InstalledMod> {
+    let instance = storage
+        .get_instance(instance_id)
+        .ok_or_else(|| anyhow!("Instance not found: {}", instance_id))?;
+
+    let resolved = resolve_best_cf_file(
+        storage,
+        client,
+        project_id,
+        file_id,
+        Some(&instance.mc_version),
+        None,
+    )
+    .await?;
+
+    let game_dir = PathBuf::from(&instance.game_dir);
+    let target_dir = match asset_type {
+        "resourcepack" => game_dir.join("resourcepacks"),
+        "shader" => game_dir.join("shaderpacks"),
+        "datapack" => {
+            let world = world
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .context("Chọn một world để cài datapack")?;
+            if world.contains('/') || world.contains('\\') || world.contains("..") {
+                anyhow::bail!("Tên world không hợp lệ: {}", world);
+            }
+            game_dir.join("saves").join(world).join("datapacks")
+        }
+        _ => game_dir.join(resolved.subdir),
+    };
+    std::fs::create_dir_all(&target_dir)?;
+    let dest = safe_join_relative(&target_dir, &resolved.filename)?;
+    let cache_dir = storage.cache_dir();
+
+    let mut downloaded = false;
+    let mut last_err = String::new();
+    for url in &resolved.urls {
+        match download_file_streaming_cached(
+            client,
+            url,
+            &dest,
+            None,
+            None,
+            Some(cache_dir.as_path()),
+            None,
+        )
+        .await
+        {
+            Ok(_) => {
+                downloaded = true;
+                break;
+            }
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    if !downloaded {
+        bail!(
+            "Không tải được file CurseForge {} (project #{}): {}",
+            resolved.filename,
+            project_id,
+            last_err
+        );
+    }
+
+    let size_bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    Ok(InstalledMod {
+        filename: resolved.filename,
+        name: format!("CurseForge #{}", project_id),
+        enabled: true,
+        size_bytes,
+        path: dest.to_string_lossy().to_string(),
+        mod_id: None,
+        version: None,
+    })
 }
 
 pub async fn install_curseforge_modpack(

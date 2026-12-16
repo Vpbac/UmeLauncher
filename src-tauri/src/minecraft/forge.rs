@@ -130,6 +130,7 @@ pub async fn ensure_forge_or_neoforge_installed(
             url: installer_url.clone(),
             dest_path: installer_jar.clone(),
             expected_sha1: None,
+            expected_size: None,
             label: format!("{}-installer.jar", loader_slug),
         }],
         1,
@@ -168,6 +169,7 @@ pub async fn ensure_forge_or_neoforge_installed(
                 url,
                 dest_path: dest,
                 expected_sha1: sha1,
+                expected_size: None,
                 label: lib.name.clone(),
             });
         }

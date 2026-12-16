@@ -23,6 +23,7 @@ import {
   Link2,
   Upload,
   CheckCircle2,
+  Server,
 } from "lucide-react";
 import type {
   GcProfile,
@@ -31,6 +32,7 @@ import type {
   LogEntry,
   ModpackUpdateCheckResult,
   ModUpdateInfo,
+  ServerModCheckResult,
   SystemSpecs,
   UpdateInstanceRequest,
 } from "../types/launcher";
@@ -110,6 +112,12 @@ export function InstanceDetailDrawer({
   const [updatingPack, setUpdatingPack] = useState(false);
   const [packProgressMsg, setPackProgressMsg] = useState<string>("");
 
+  // Server Mod Compatibility Check state
+  const [serverIpInput, setServerIpInput] = useState("");
+  const [checkingServer, setCheckingServer] = useState(false);
+  const [serverCheck, setServerCheck] = useState<ServerModCheckResult | null>(null);
+  const [installingMissingId, setInstallingMissingId] = useState<string | null>(null);
+
   // Settings form state
   const [editName, setEditName] = useState("");
   const [minMem, setMinMem] = useState(512);
@@ -174,6 +182,8 @@ export function InstanceDetailDrawer({
     setPackLinkInput("");
     setSelectedPackVersionId("");
     setPackProgressMsg("");
+    setServerCheck(null);
+    setInstallingMissingId(null);
   }, [instance?.id]);
 
   useEffect(() => {
@@ -491,6 +501,73 @@ export function InstanceDetailDrawer({
       unlisten();
       setUpdatingPack(false);
       setPackProgressMsg("");
+    }
+  };
+
+  const handleCheckServerMods = async () => {
+    if (!serverIpInput.trim() || checkingServer) return;
+    setCheckingServer(true);
+    try {
+      const res = await api.checkServerMods(instance.id, serverIpInput.trim());
+      setServerCheck(res);
+      if (res.readyToJoin) {
+        notify("Đủ mod để vào server!", {
+          description: `${res.serverAddress} (${res.serverModCount} mod)`,
+          variant: "success",
+        });
+      } else if (res.serverExposesMods) {
+        notify("Phát hiện mod thiếu / lệch phiên bản", {
+          description: `Thiếu ${res.missingMods.length} mod, lệch bản ${res.versionMismatches.length} mod.`,
+          variant: "warning",
+        });
+      }
+    } catch (err) {
+      notify("Không kiểm tra được server", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setCheckingServer(false);
+    }
+  };
+
+  const handleQuickInstallMissingMod = async (modId: string) => {
+    setInstallingMissingId(modId);
+    try {
+      const search = await api.searchModrinth({
+        query: modId,
+        projectType: "mod",
+        mcVersion: instance.mcVersion,
+        loader: instance.loader,
+        limit: 5,
+      });
+      const exact =
+        search.hits.find(
+          (h) =>
+            h.slug.toLowerCase() === modId.toLowerCase() ||
+            h.slug.toLowerCase().replace(/[-_]/g, "") === modId.toLowerCase().replace(/[-_]/g, "")
+        ) ?? search.hits[0];
+      if (!exact) {
+        notify(`Không tìm thấy '${modId}' trên Modrinth`, {
+          description: "Mod này có thể chỉ có trên CurseForge — hãy tải thủ công ở mục Discover.",
+          variant: "warning",
+        });
+        return;
+      }
+      await api.installModrinthMod(instance.id, exact.projectId, null);
+      await loadMods(instance.id);
+      notify(`Đã cài ${exact.title}`, { variant: "success" });
+      if (serverIpInput.trim()) {
+        const refreshed = await api.checkServerMods(instance.id, serverIpInput.trim()).catch(() => null);
+        if (refreshed) setServerCheck(refreshed);
+      }
+    } catch (err) {
+      notify(`Không cài được ${modId}`, {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setInstallingMissingId(null);
     }
   };
 
@@ -827,6 +904,195 @@ export function InstanceDetailDrawer({
                   <div className="text-xs text-cyan-300 flex items-center gap-2 pt-1">
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                     <span className="truncate">{packProgressMsg}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Server Mod Compatibility Checker */}
+              <div className="p-4 rounded-xl bg-gradient-to-r from-cyan-500/10 via-sky-500/8 to-hyper-panel border border-cyan-500/30 space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-cyan-500/20 border border-cyan-500/30 flex items-center justify-center text-cyan-300 shrink-0">
+                    <Server className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-bold text-slate-100">
+                      Kiểm tra Mod còn thiếu để vào Server
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Nhập IP:Port của server Forge/NeoForge để đối chiếu trực tiếp danh sách mod thiếu hoặc lệch phiên bản.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={serverIpInput}
+                    onChange={(e) => setServerIpInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleCheckServerMods();
+                    }}
+                    placeholder="Nhập IP server (vd: play.myserver.vn:25565)..."
+                    className="hc-input text-xs flex-1"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCheckServerMods}
+                    disabled={checkingServer || !serverIpInput.trim()}
+                    className="hc-btn-primary text-xs shrink-0"
+                  >
+                    {checkingServer ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Server className="w-3.5 h-3.5" />
+                    )}
+                    {checkingServer ? "Đang ping..." : "Kiểm tra Server"}
+                  </button>
+                </div>
+
+                {serverCheck && (
+                  <div className="pt-2 border-t border-white/5 space-y-2.5">
+                    <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
+                      <span className="text-slate-200 font-semibold">
+                        {serverCheck.serverAddress}
+                        {serverCheck.serverVersion ? ` • ${serverCheck.serverVersion}` : ""}
+                        {serverCheck.playersOnline !== null && serverCheck.playersMax !== null
+                          ? ` • ${serverCheck.playersOnline}/${serverCheck.playersMax} người chơi`
+                          : ""}
+                      </span>
+                      {serverCheck.readyToJoin ? (
+                        <span className="hc-badge bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Sẵn sàng vào server
+                        </span>
+                      ) : serverCheck.serverExposesMods ? (
+                        <span className="hc-badge bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                          Thiếu {serverCheck.missingMods.length} • Lệch bản {serverCheck.versionMismatches.length}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {serverCheck.note && (
+                      <p className="text-xs text-slate-300">{serverCheck.note}</p>
+                    )}
+
+                    {serverCheck.missingMods.length > 0 && (
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                        <div className="text-[11px] font-bold text-rose-300 uppercase">
+                          Mod bắt buộc thiếu để vào Server ({serverCheck.missingMods.length})
+                        </div>
+                        {serverCheck.missingMods.map((m) => (
+                          <div
+                            key={m.modId}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/25 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <span className="font-mono font-semibold text-slate-100">{m.modId}</span>
+                              <span className="text-slate-400 ml-2">server: {m.serverVersion}</span>
+                              {m.disabledFilename && (
+                                <span className="text-amber-300 ml-2">(đang bị tắt)</span>
+                              )}
+                            </div>
+                            {m.disabledFilename ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await api.toggleInstanceMod(instance.id, m.disabledFilename!, true);
+                                  await loadMods(instance.id);
+                                  handleCheckServerMods();
+                                }}
+                                className="hc-btn-primary py-1 px-2.5 text-[11px] shrink-0"
+                              >
+                                Bật lại ngay
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={installingMissingId === m.modId}
+                                onClick={() => handleQuickInstallMissingMod(m.modId)}
+                                className="hc-btn-secondary py-1 px-2.5 text-[11px] shrink-0"
+                              >
+                                {installingMissingId === m.modId ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Download className="w-3 h-3" />
+                                )}
+                                Tìm &amp; cài
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {serverCheck.versionMismatches.length > 0 && (
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                        <div className="text-[11px] font-bold text-amber-300 uppercase">
+                          Lệch phiên bản bắt buộc ({serverCheck.versionMismatches.length})
+                        </div>
+                        {serverCheck.versionMismatches.map((m) => (
+                          <div
+                            key={m.modId}
+                            className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-xs"
+                          >
+                            <span className="font-mono font-semibold text-slate-100">{m.modId}</span>
+                            <span className="font-mono text-[11px] text-amber-200">
+                              Client: {m.clientVersion ?? "?"} → Server: {m.serverVersion}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {((serverCheck.serverOnlyMods?.length ?? 0) > 0 ||
+                      (serverCheck.clientOnlyMods?.length ?? 0) > 0) && (
+                      <details className="rounded-lg bg-hyper-bg/50 border border-hyper-border px-3 py-2 text-xs">
+                        <summary className="cursor-pointer select-none text-slate-300 font-medium">
+                          Mod không bắt buộc đã lọc (
+                          {serverCheck.serverOnlyMods?.length ?? 0} Server-Only •{" "}
+                          {serverCheck.clientOnlyMods?.length ?? 0} Client-Only)
+                        </summary>
+                        <div className="mt-2.5 space-y-2.5 pt-2 border-t border-white/5">
+                          {(serverCheck.serverOnlyMods?.length ?? 0) > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-semibold text-sky-300">
+                                Mod chỉ chạy trên Server — đã tự lọc, không cần cài (
+                                {serverCheck.serverOnlyMods.length})
+                              </div>
+                              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                                {serverCheck.serverOnlyMods.map((m) => (
+                                  <span
+                                    key={m.modId}
+                                    className="px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/25 font-mono text-[11px] text-sky-200"
+                                    title={`Server: ${m.serverVersion}`}
+                                  >
+                                    {m.modId}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {(serverCheck.clientOnlyMods?.length ?? 0) > 0 && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-semibold text-slate-300">
+                                Mod chỉ chạy trên Client của bạn ({serverCheck.clientOnlyMods.length})
+                              </div>
+                              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                                {serverCheck.clientOnlyMods.map((modId) => (
+                                  <span
+                                    key={modId}
+                                    className="px-2 py-0.5 rounded bg-slate-500/15 border border-slate-500/25 font-mono text-[11px] text-slate-300"
+                                  >
+                                    {modId}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </details>
+                    )}
                   </div>
                 )}
               </div>

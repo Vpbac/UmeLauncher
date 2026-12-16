@@ -53,6 +53,35 @@ export function AccountsPage({
   const [deviceStatus, setDeviceStatus] = useState("");
   const [deviceError, setDeviceError] = useState<string | null>(null);
 
+  // Custom Yggdrasil / UmeAuth server login state
+  const [customUrl, setCustomUrl] = useState("http://127.0.0.1:8080");
+  const [customUser, setCustomUser] = useState("");
+  const [customPass, setCustomPass] = useState("");
+  const [customBusy, setCustomBusy] = useState(false);
+
+  const handleCustomAuth = async (isRegister: boolean) => {
+    if (!customUrl.trim() || !customUser.trim() || !customPass) return;
+    setCustomBusy(true);
+    try {
+      const acc = isRegister
+        ? await api.registerCustomAuthServer(customUrl.trim(), customUser.trim(), customPass)
+        : await api.loginCustomAuthServer(customUrl.trim(), customUser.trim(), customPass);
+      setCustomPass("");
+      await onMicrosoftAccountLinked(acc);
+      notify(isRegister ? "Đăng ký & đăng nhập thành công" : "Đăng nhập Server riêng thành công", {
+        description: `${acc.username} (${acc.authServerUrl ?? customUrl.trim()})`,
+        variant: "success",
+      });
+    } catch (err) {
+      notify(isRegister ? "Đăng ký thất bại" : "Đăng nhập thất bại", {
+        description: extractErrorMessage(err),
+        variant: "error",
+      });
+    } finally {
+      setCustomBusy(false);
+    }
+  };
+
   const trimmed = username.trim();
   const isValid = USERNAME_REGEX.test(trimmed);
 
@@ -179,6 +208,70 @@ export function AccountsPage({
               </>
             )}
           </button>
+        </section>
+
+        {/* Custom Yggdrasil / UmeAuth Server Login (Ely.by-style for fixed server) */}
+        <section className="hc-card p-5 border-emerald-500/30 bg-gradient-to-br from-hyper-panel via-hyper-panel to-emerald-950/20 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300 shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-100">
+                Server riêng — UmeAuth / Yggdrasil (kiểu Ely.by)
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Đăng nhập hoặc đăng ký trực tiếp vào máy chủ xác thực cố định của bạn. Tự động gắn{" "}
+                <code>authlib-injector</code> khi bấm PLAY — vào server không cần <code>/login</code>.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <input
+              type="text"
+              value={customUrl}
+              onChange={(e) => setCustomUrl(e.target.value)}
+              placeholder="URL Auth Server (vd: https://auth.domain.com)"
+              className="hc-input text-xs"
+            />
+            <input
+              type="text"
+              value={customUser}
+              onChange={(e) => setCustomUser(e.target.value)}
+              placeholder="Tên nhân vật (3–16 ký tự)"
+              maxLength={16}
+              className="hc-input text-xs"
+            />
+            <input
+              type="password"
+              value={customPass}
+              onChange={(e) => setCustomPass(e.target.value)}
+              placeholder="Mật khẩu (tối thiểu 8 ký tự)"
+              className="hc-input text-xs"
+            />
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => handleCustomAuth(false)}
+              disabled={customBusy || !customUrl.trim() || !customUser.trim() || !customPass}
+              className="hc-btn-primary px-5 text-xs"
+            >
+              {customBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+              Đăng nhập
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCustomAuth(true)}
+              disabled={customBusy || !customUrl.trim() || !customUser.trim() || customPass.length < 8}
+              className="hc-btn-secondary px-4 text-xs"
+            >
+              <UserPlus className="w-4 h-4" />
+              Đăng ký tài khoản mới
+            </button>
+          </div>
         </section>
 
         {/* Quick Create Card */}

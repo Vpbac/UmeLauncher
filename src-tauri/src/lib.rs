@@ -54,6 +54,10 @@ impl AppState {
 
         let http_client = reqwest::Client::builder()
             .user_agent(format!("UmeLauncher/{} (by VPBAC)", env!("CARGO_PKG_VERSION")))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(16)
+            .pool_idle_timeout(std::time::Duration::from_secs(60))
+            .connect_timeout(std::time::Duration::from_secs(15))
             .build()?;
 
         Ok(Self {
@@ -230,6 +234,44 @@ async fn poll_microsoft_login(
     Ok(result)
 }
 
+#[tauri::command]
+async fn login_custom_auth_server(
+    state: State<'_, AppState>,
+    server_url: String,
+    username: String,
+    password: String,
+) -> Result<Account, String> {
+    auth::yggdrasil_authenticate(
+        &state.storage,
+        &state.http_client,
+        &server_url,
+        &username,
+        &password,
+        false,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn register_custom_auth_server(
+    state: State<'_, AppState>,
+    server_url: String,
+    username: String,
+    password: String,
+) -> Result<Account, String> {
+    auth::yggdrasil_authenticate(
+        &state.storage,
+        &state.http_client,
+        &server_url,
+        &username,
+        &password,
+        true,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
 // ============================================================================
 // Background Image
 // ============================================================================
@@ -375,6 +417,9 @@ pub fn run() {
             // Microsoft premium login
             start_microsoft_login,
             poll_microsoft_login,
+            // Custom Yggdrasil / UmeAuth server login
+            login_custom_auth_server,
+            register_custom_auth_server,
             // Background image
             save_background_image,
             get_background_image_data_url,
@@ -421,6 +466,7 @@ pub fn run() {
             modpack::check_modpack_update,
             modpack::update_instance_modpack_online,
             modpack::update_instance_modpack_from_file,
+            modpack::check_server_mods,
         ])
         .run(tauri::generate_context!())
         .expect("error while running UmeLauncher");

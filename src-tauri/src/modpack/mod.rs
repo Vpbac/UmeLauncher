@@ -3,6 +3,7 @@ pub mod curseforge;
 pub mod modrinth;
 pub mod mods;
 pub mod pack_updater;
+pub mod server_check;
 pub mod updates;
 
 pub use archive::repair_instance_assets;
@@ -357,6 +358,17 @@ pub async fn update_instance_modpack_from_file(
     )
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_server_mods(
+    state: State<'_, AppState>,
+    instance_id: String,
+    server_address: String,
+) -> Result<crate::models::ServerModCheckResult, String> {
+    server_check::check_server_mods(&state.storage, &instance_id, &server_address)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

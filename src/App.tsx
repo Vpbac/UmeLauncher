@@ -164,6 +164,26 @@ function LauncherShell() {
     let disposed = false;
 
     const setup = async () => {
+      // Batch rapid game-log bursts (e.g. 400-mod Forge boot) every 150ms to eliminate
+      // React re-render storms and keep launcher CPU near 0% while Minecraft starts.
+      const pendingLogs = new Map<string, LogEntry[]>();
+      let logFlushTimer: number | null = null;
+      const flushPendingLogs = () => {
+        logFlushTimer = null;
+        if (pendingLogs.size === 0) return;
+        const batch = Array.from(pendingLogs.entries());
+        pendingLogs.clear();
+        setLogsMap((prev) => {
+          const next = { ...prev };
+          for (const [id, entries] of batch) {
+            const existing = next[id] ?? [];
+            const combined = existing.concat(entries);
+            next[id] = combined.length > 600 ? combined.slice(-500) : combined;
+          }
+          return next;
+        });
+      };
+
       const uLog = await api.listenEvent<GameLogPayload>("game-log", (payload) => {
         const instId = payload.instanceId ?? payload.instance_id;
         if (!instId) return;
@@ -178,11 +198,15 @@ function LauncherShell() {
           setTelemetryMap((prev) => ({ ...prev, [instId]: parsedTelemetry }));
         }
 
-        setLogsMap((prev) => {
-          const existing = prev[instId] ?? [];
-          const next = existing.length >= 600 ? existing.slice(-500) : existing;
-          return { ...prev, [instId]: [...next, entry] };
-        });
+        const queue = pendingLogs.get(instId);
+        if (queue) {
+          queue.push(entry);
+        } else {
+          pendingLogs.set(instId, [entry]);
+        }
+        if (logFlushTimer === null) {
+          logFlushTimer = window.setTimeout(flushPendingLogs, 150);
+        }
       });
 
       const uTel = await api.listenEvent<GameTelemetryPayload>("game-telemetry", (payload) => {
@@ -298,13 +322,26 @@ function LauncherShell() {
       });
 
       if (disposed) {
+        if (logFlushTimer !== null) window.clearTimeout(logFlushTimer);
         uLog();
         uTel();
         uExit();
         uImport();
         uWarn();
       } else {
-        unlisteners.push(uLog, uTel, uExit, uImport, uWarn);
+        unlisteners.push(
+          () => {
+            if (logFlushTimer !== null) {
+              window.clearTimeout(logFlushTimer);
+              logFlushTimer = null;
+            }
+          },
+          uLog,
+          uTel,
+          uExit,
+          uImport,
+          uWarn
+        );
       }
     };
 

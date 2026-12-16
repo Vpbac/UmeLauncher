@@ -23,7 +23,9 @@ pub use java::{
 };
 pub use jvm::{build_jvm_flags, build_jvm_flags_for_java, resolve_hypercraft_agent_jar};
 pub use windows_tweaks::{
-    elevate_process_priority, optimize_system_prelaunch_sync, register_windows_high_perf_gpu,
+    apply_smooth_game_runtime_tweaks, disable_process_eco_qos, elevate_process_priority,
+    ensure_high_performance_gpu_for_java, optimize_system_prelaunch_sync,
+    register_windows_high_perf_gpu, TimerResolutionGuard,
 };
 
 #[tauri::command]

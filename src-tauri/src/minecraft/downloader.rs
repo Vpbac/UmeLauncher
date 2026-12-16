@@ -18,6 +18,7 @@ pub struct DownloadTask {
     pub url: String,
     pub dest_path: PathBuf,
     pub expected_sha1: Option<String>,
+    pub expected_size: Option<u64>,
     pub label: String,
 }
 
@@ -49,14 +50,32 @@ pub fn file_sha1(path: &Path) -> Result<String> {
 
 /// Returns true if `path` already exists and satisfies `expected_sha1` (if provided).
 pub fn is_file_valid(path: &Path, expected_sha1: Option<&str>) -> bool {
-    if !path.is_file() {
+    is_file_valid_with_size(path, expected_sha1, None)
+}
+
+/// Fast-path file validation: if `expected_size` is `Some(sz)` (`sz > 0`) and on-disk length
+/// equals `sz`, skips expensive SHA-1 re-hashing of already-downloaded files.
+pub fn is_file_valid_with_size(
+    path: &Path,
+    expected_sha1: Option<&str>,
+    expected_size: Option<u64>,
+) -> bool {
+    let Ok(meta) = path.metadata() else {
         return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if let Some(sz) = expected_size {
+        if sz > 0 {
+            return meta.len() == sz;
+        }
     }
     match expected_sha1 {
         Some(expected) if !expected.is_empty() => file_sha1(path)
             .map(|actual| actual.eq_ignore_ascii_case(expected))
             .unwrap_or(false),
-        _ => path.metadata().map(|m| m.len() > 0).unwrap_or(false),
+        _ => meta.len() > 0,
     }
 }
 
@@ -95,8 +114,9 @@ pub async fn download_files_parallel(
             // Check cache before hitting network
             let dest_check = task.dest_path.clone();
             let sha_check = task.expected_sha1.clone();
+            let size_check = task.expected_size;
             let already_valid = tokio::task::spawn_blocking(move || {
-                is_file_valid(&dest_check, sha_check.as_deref())
+                is_file_valid_with_size(&dest_check, sha_check.as_deref(), size_check)
             })
             .await
             .unwrap_or(false);
@@ -192,13 +212,28 @@ async fn download_single_once(client: &reqwest::Client, task: &DownloadTask) -> 
         }
     }
 
-    let tmp_path = task.dest_path.with_extension("tmp");
+    let base_name = task
+        .dest_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let tmp_path = task.dest_path.with_file_name(format!(
+        "{}.part.{}",
+        base_name,
+        uuid::Uuid::new_v4().simple()
+    ));
     tokio::fs::write(&tmp_path, &bytes)
         .await
         .with_context(|| format!("Failed to write temp file: {}", tmp_path.display()))?;
-    tokio::fs::rename(&tmp_path, &task.dest_path)
-        .await
-        .with_context(|| format!("Failed to move temp file to {}", task.dest_path.display()))?;
+    if task.dest_path.exists() {
+        let _ = tokio::fs::remove_file(&task.dest_path).await;
+    }
+    if let Err(err) = tokio::fs::rename(&tmp_path, &task.dest_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err).with_context(|| {
+            format!("Failed to move temp file to {}", task.dest_path.display())
+        });
+    }
 
     Ok(())
 }
@@ -268,4 +303,169 @@ pub fn extract_native_jars(native_jars: &[PathBuf], natives_dir: &Path) -> Resul
     }
 
     Ok(extracted_count)
+}
+
+const NATIVES_STAMP_FILE: &str = ".ume-natives-stamp";
+
+fn compute_native_jars_stamp(native_jars: &[PathBuf]) -> String {
+    let mut entries: Vec<(String, u64, u64)> = native_jars
+        .iter()
+        .filter_map(|p| {
+            let meta = fs::metadata(p).ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            let mtime_secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            Some((name, meta.len(), mtime_secs))
+        })
+        .collect();
+    entries.sort();
+    entries
+        .into_iter()
+        .map(|(name, len, mtime)| format!("{}|{}|{}", name, len, mtime))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn count_native_binaries(natives_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(natives_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            e.path().is_file() && {
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                name.ends_with(".dll") || name.ends_with(".so") || name.ends_with(".dylib")
+            }
+        })
+        .count()
+}
+
+/// Stamp-cached native extraction: skips deleting and re-extracting `natives_dir` when
+/// `native_jars` (sorted filename, byte size, mtime) match `.ume-natives-stamp` and at
+/// least one native binary already exists in `natives_dir`.
+pub fn extract_native_jars_cached(native_jars: &[PathBuf], natives_dir: &Path) -> Result<usize> {
+    let stamp = compute_native_jars_stamp(native_jars);
+    let stamp_path = natives_dir.join(NATIVES_STAMP_FILE);
+
+    if let Ok(existing_stamp) = fs::read_to_string(&stamp_path) {
+        if existing_stamp == stamp {
+            let existing_count = count_native_binaries(natives_dir);
+            if existing_count > 0 {
+                return Ok(existing_count);
+            }
+        }
+    }
+
+    let extracted = extract_native_jars(native_jars, natives_dir)?;
+    let _ = fs::write(&stamp_path, stamp);
+    Ok(extracted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn native_test_filename() -> &'static str {
+        if cfg!(target_os = "windows") {
+            "lwjgl_test.dll"
+        } else if cfg!(target_os = "macos") {
+            "liblwjgl_test.dylib"
+        } else {
+            "liblwjgl_test.so"
+        }
+    }
+
+    fn write_test_native_jar(jar_path: &Path, entry_name: &str, payload: &[u8]) {
+        let file = File::create(jar_path).expect("create test jar");
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file(entry_name, SimpleFileOptions::default())
+            .expect("start zip entry");
+        zip.write_all(payload).expect("write zip entry");
+        zip.finish().expect("finish zip");
+    }
+
+    #[test]
+    fn test_is_file_valid_with_size_fast_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "ume-dl-size-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("sample.jar");
+        fs::write(&file_path, b"hello world").unwrap();
+
+        // Size match skips SHA-1 re-hashing
+        assert!(is_file_valid_with_size(
+            &file_path,
+            Some("0000000000000000000000000000000000000000"),
+            Some(11),
+        ));
+        // Size mismatch fails immediately
+        assert!(!is_file_valid_with_size(
+            &file_path,
+            Some("0000000000000000000000000000000000000000"),
+            Some(99),
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_extract_native_jars_cached_skips_unchanged_and_reextracts_on_change() {
+        let root = std::env::temp_dir().join(format!(
+            "ume-natives-cache-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let natives_dir = root.join("natives");
+        let jar_path = root.join("lwjgl-natives.jar");
+        fs::create_dir_all(&root).unwrap();
+
+        let bin_name = native_test_filename();
+        write_test_native_jar(&jar_path, bin_name, b"v1-binary");
+
+        // 1. First extraction populates natives_dir and writes stamp
+        let count1 = extract_native_jars_cached(&[jar_path.clone()], &natives_dir).unwrap();
+        assert_eq!(count1, 1);
+        assert_eq!(fs::read(natives_dir.join(bin_name)).unwrap(), b"v1-binary");
+        assert!(natives_dir.join(NATIVES_STAMP_FILE).is_file());
+
+        // 2. Second call with unchanged jar skips cleaning & re-extracting
+        let marker = natives_dir.join("unchanged-marker.txt");
+        fs::write(&marker, b"keep").unwrap();
+        let count2 = extract_native_jars_cached(&[jar_path.clone()], &natives_dir).unwrap();
+        assert_eq!(count2, 1);
+        assert!(
+            marker.is_file(),
+            "extract_native_jars_cached should skip re-extracting when stamp matches"
+        );
+
+        // 3. Updating the jar (different size) invalidates the stamp and re-extracts
+        write_test_native_jar(&jar_path, bin_name, b"v2-updated-binary-payload");
+        let count3 = extract_native_jars_cached(&[jar_path.clone()], &natives_dir).unwrap();
+        assert_eq!(count3, 1);
+        assert!(
+            !marker.exists(),
+            "extract_native_jars_cached should clean and re-extract when jar changes"
+        );
+        assert_eq!(
+            fs::read(natives_dir.join(bin_name)).unwrap(),
+            b"v2-updated-binary-payload"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

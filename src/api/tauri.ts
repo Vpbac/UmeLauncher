@@ -25,6 +25,7 @@ import type {
   PrelaunchOptimizationResult,
   RecommendedFpsMod,
   ResolvedSkin,
+  ServerModCheckResult,
   SystemSpecs,
   UpdateInstanceRequest,
 } from "../types/launcher";
@@ -463,5 +464,39 @@ export function updateInstanceModpackFromFile(
   return invoke<ModpackUpdateApplyResult>("update_instance_modpack_from_file", {
     instanceId,
     filePath,
+  });
+}
+
+export function loginCustomAuthServer(
+  serverUrl: string,
+  username: string,
+  password: string
+): Promise<Account> {
+  return invoke<Account>("login_custom_auth_server", {
+    serverUrl,
+    username,
+    password,
+  });
+}
+
+export function registerCustomAuthServer(
+  serverUrl: string,
+  username: string,
+  password: string
+): Promise<Account> {
+  return invoke<Account>("register_custom_auth_server", {
+    serverUrl,
+    username,
+    password,
+  });
+}
+
+export function checkServerMods(
+  instanceId: string,
+  serverAddress: string
+): Promise<ServerModCheckResult> {
+  return invoke<ServerModCheckResult>("check_server_mods", {
+    instanceId,
+    serverAddress,
   });
 }

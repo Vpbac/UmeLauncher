@@ -542,3 +542,221 @@ async fn fetch_minecraft_profile(
 
     Ok((uuid, username, skin_url, skin_model))
 }
+
+// ============================================================================
+// Custom Yggdrasil / Authlib-Injector Auth Server (Ely.by / UmeAuth style)
+// ============================================================================
+
+fn normalize_auth_server_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        bail!("Vui lòng nhập địa chỉ Auth Server (ví dụ http://127.0.0.1:8080 hoặc https://auth.yourdomain.com).");
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        bail!("URL Auth Server phải bắt đầu bằng http:// hoặc https://");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn format_dashed_uuid(raw: &str) -> String {
+    let clean = raw.replace('-', "");
+    if clean.len() == 32 {
+        format!(
+            "{}-{}-{}-{}-{}",
+            &clean[0..8],
+            &clean[8..12],
+            &clean[12..16],
+            &clean[16..20],
+            &clean[20..32]
+        )
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Logs in or registers on a Yggdrasil / UmeAuth server and saves the account locally.
+pub async fn yggdrasil_authenticate(
+    storage: &Storage,
+    client: &reqwest::Client,
+    server_url: &str,
+    username: &str,
+    password: &str,
+    is_register: bool,
+) -> Result<Account> {
+    let base = normalize_auth_server_url(server_url)?;
+    let endpoint = if is_register {
+        format!("{}/api/register", base)
+    } else {
+        format!("{}/authserver/authenticate", base)
+    };
+    let client_token = uuid::Uuid::new_v4().simple().to_string();
+
+    let resp = client
+        .post(&endpoint)
+        .timeout(HTTP_TIMEOUT)
+        .json(&serde_json::json!({
+            "agent": { "name": "Minecraft", "version": 1 },
+            "username": username.trim(),
+            "password": password,
+            "clientToken": client_token,
+            "requestUser": false
+        }))
+        .send()
+        .await
+        .with_context(|| format!("Không kết nối được tới Auth Server {}", base))?;
+
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        let msg = body
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .unwrap_or("Đăng nhập/đăng ký thất bại.");
+        bail!("{} (HTTP {})", msg, status.as_u16());
+    }
+
+    let access_token = body
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Auth Server không trả về accessToken"))?
+        .to_string();
+    let returned_client_token = body
+        .get("clientToken")
+        .and_then(Value::as_str)
+        .unwrap_or(&client_token)
+        .to_string();
+    let profile = body
+        .get("selectedProfile")
+        .ok_or_else(|| anyhow!("Auth Server không trả về selectedProfile"))?;
+    let raw_uuid = profile
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Profile thiếu UUID"))?;
+    let profile_name = profile
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(username.trim());
+
+    let account = storage.upsert_custom_server_account(
+        profile_name,
+        &format_dashed_uuid(raw_uuid),
+        &base,
+        access_token,
+        returned_client_token,
+    )?;
+    let _ = storage.set_active_account(Some(account.id.clone()));
+    Ok(account)
+}
+
+/// Validates (and refreshes if needed) a custom Yggdrasil account token before launching Minecraft.
+pub async fn ensure_fresh_yggdrasil_account(
+    storage: &Storage,
+    client: &reqwest::Client,
+    account: &Account,
+) -> Result<Account> {
+    let base = account
+        .auth_server_url
+        .as_deref()
+        .ok_or_else(|| anyhow!("Tài khoản server riêng thiếu authServerUrl"))?
+        .trim_end_matches('/');
+    let access_token = account
+        .access_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("Tài khoản chưa có accessToken, hãy đăng nhập lại."))?;
+
+    let validate_resp = client
+        .post(format!("{}/authserver/validate", base))
+        .timeout(HTTP_TIMEOUT)
+        .json(&serde_json::json!({
+            "accessToken": access_token,
+            "clientToken": account.client_token,
+        }))
+        .send()
+        .await;
+
+    if let Ok(r) = validate_resp {
+        if r.status().is_success() {
+            return Ok(account.clone());
+        }
+    }
+
+    // Try refreshing the token
+    let refresh_resp = client
+        .post(format!("{}/authserver/refresh", base))
+        .timeout(HTTP_TIMEOUT)
+        .json(&serde_json::json!({
+            "accessToken": access_token,
+            "clientToken": account.client_token,
+        }))
+        .send()
+        .await
+        .with_context(|| format!("Không kết nối được tới Auth Server {}", base))?;
+
+    if !refresh_resp.status().is_success() {
+        bail!("Phiên đăng nhập server riêng đã hết hạn — hãy đăng nhập lại trong mục Accounts.");
+    }
+    let body: Value = refresh_resp.json().await.unwrap_or(Value::Null);
+    let new_token = body
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Auth Server không trả về accessToken mới"))?
+        .to_string();
+    let new_client = body
+        .get("clientToken")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| account.client_token.clone())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+
+    storage.upsert_custom_server_account(
+        &account.username,
+        &account.uuid,
+        base,
+        new_token,
+        new_client,
+    )
+}
+
+/// Ensures `authlib-injector.jar` is cached in `<cache_dir>/authlib-injector.jar`
+/// so Minecraft authenticates against the custom Yggdrasil server automatically.
+pub async fn ensure_authlib_injector_jar(
+    client: &reqwest::Client,
+    cache_dir: &std::path::Path,
+) -> Result<std::path::PathBuf> {
+    let jar_path = cache_dir.join("authlib-injector.jar");
+    if jar_path.is_file() && std::fs::metadata(&jar_path).map(|m| m.len() > 50_000).unwrap_or(false)
+    {
+        return Ok(jar_path);
+    }
+
+    let meta_resp = client
+        .get("https://authlib-injector.yushi.moe/artifact/latest.json")
+        .timeout(HTTP_TIMEOUT)
+        .send()
+        .await
+        .context("Không lấy được metadata authlib-injector")?;
+    if !meta_resp.status().is_success() {
+        bail!("authlib-injector metadata trả về HTTP {}", meta_resp.status());
+    }
+    let meta: Value = meta_resp.json().await.unwrap_or(Value::Null);
+    let dl_url = meta
+        .get("download_url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Metadata authlib-injector thiếu download_url"))?;
+
+    let bytes = client
+        .get(dl_url)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .context("Không tải được authlib-injector.jar")?
+        .bytes()
+        .await?;
+
+    if let Some(parent) = jar_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&jar_path, &bytes)?;
+    Ok(jar_path)
+}

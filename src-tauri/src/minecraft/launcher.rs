@@ -12,12 +12,14 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use crate::minecraft::downloader::{download_files_parallel, extract_native_jars, DownloadTask};
+use crate::minecraft::downloader::{
+    download_files_parallel, extract_native_jars_cached, DownloadTask,
+};
 use crate::minecraft::forge::ensure_forge_or_neoforge_installed;
 use crate::minecraft::manifest::{
-    evaluate_rules, is_native_matching_host_arch, library_dedup_key, merge_loader_manifest,
-    resolve_library_artifact, resolve_library_native, ArgumentItem, AssetIndexFile,
-    VersionManifest,
+    current_mojang_os, evaluate_rules, is_native_matching_host_arch, library_dedup_key,
+    merge_loader_manifest, resolve_library_artifact, resolve_library_native, ArgumentItem,
+    AssetIndexFile, Library, VersionManifest,
 };
 use crate::minecraft::versions::{fetch_piston_manifest, list_loader_versions_impl};
 use crate::models::{
@@ -25,10 +27,10 @@ use crate::models::{
     ModLoader,
 };
 use crate::optimizer::{
-    build_jvm_flags_for_java, detect_java_installations_sync, elevate_process_priority,
-    install_adoptium_java_impl, optimize_system_prelaunch_sync, probe_java_binary,
-    recommended_java_major_for_mc, register_windows_high_perf_gpu, top_memory_consumers_mb,
-    MemoryBudget,
+    apply_smooth_game_runtime_tweaks, build_jvm_flags_for_java, detect_java_installations_sync,
+    elevate_process_priority, install_adoptium_java_impl, optimize_system_prelaunch_sync,
+    probe_java_binary, recommended_java_major_for_mc, register_windows_high_perf_gpu,
+    top_memory_consumers_mb, MemoryBudget, TimerResolutionGuard,
 };
 use crate::{AppState, RunningProcess};
 
@@ -125,6 +127,14 @@ async fn launch_instance_inner(
         account = crate::auth::ensure_fresh_account(&state.storage, &state.http_client, &account)
             .await
             .context("Không làm mới được phiên đăng nhập Microsoft")?;
+    } else if account.account_type == AccountType::Custom {
+        account = crate::auth::ensure_fresh_yggdrasil_account(
+            &state.storage,
+            &state.http_client,
+            &account,
+        )
+        .await
+        .context("Không xác thực được phiên đăng nhập Server riêng")?;
     }
 
     // Reset log buffer for fresh launch
@@ -150,31 +160,86 @@ async fn launch_instance_inner(
     )
     .await;
 
-    // Optional pre-launch optimization check
-    if settings.enable_gamemode_tweaks {
-        let cache_dir = state.storage.cache_dir();
-        let prelaunch = tokio::task::spawn_blocking(move || {
-            optimize_system_prelaunch_sync(&cache_dir, None)
-        })
-        .await
-        .ok();
-        if let Some(res) = prelaunch {
-            for w in res.warnings {
-                append_and_emit_log(&app, &state.instance_logs, instance_id, "WARN", w).await;
-            }
-        }
-    }
-
     let game_dir = PathBuf::from(&instance.game_dir);
     fs::create_dir_all(&game_dir)
         .with_context(|| format!("Failed to create game dir: {}", game_dir.display()))?;
 
-    // Auto-heal misplaced CurseForge resourcepacks/shaderpacks/datapacks in mods/ and restore options.txt
-    let repair_dir = game_dir.clone();
-    if let Ok(Ok(repairs)) =
-        tokio::task::spawn_blocking(move || crate::modpack::repair_instance_assets(&repair_dir))
+    let versions_dir = state.storage.versions_dir();
+    let libraries_dir = state.storage.libraries_dir();
+    let assets_dir = state.storage.assets_dir();
+    let cache_dir = state.storage.cache_dir();
+    // Per-version natives dir (stamp-cached across launches so unchanged DLLs skip re-extraction)
+    let natives_dir = game_dir.join("natives").join(&instance.mc_version);
+    let required_java = recommended_java_major_for_mc(&instance.mc_version);
+    let need_csl = settings.enable_multi_platform_skins && instance.loader != ModLoader::Vanilla;
+
+    // Run independent pre-launch setup steps concurrently to minimize launch latency:
+    // system pre-launch check, instance asset auto-repair, CustomSkinLoader config write,
+    // Vanilla manifest loading, and Java runtime resolution.
+    let prelaunch_fut = async {
+        if settings.enable_gamemode_tweaks {
+            let cache_for_opt = cache_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                optimize_system_prelaunch_sync(&cache_for_opt, None)
+            })
             .await
-    {
+            .ok()
+        } else {
+            None
+        }
+    };
+
+    let repair_dir = game_dir.clone();
+    let repair_fut = tokio::task::spawn_blocking(move || {
+        crate::modpack::repair_instance_assets(&repair_dir)
+    });
+
+    let csl_config_fut = async {
+        if need_csl {
+            let csl_dir = game_dir.clone();
+            let acc_user = account.username.clone();
+            let acc_skin = account.skin_path.clone();
+            let acc_model = account.skin_model.clone();
+            let acc_cape = account.cape_path.clone();
+            let providers = settings.skin_providers.clone();
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    crate::skins::write_custom_skin_loader_local_config(
+                        &csl_dir,
+                        &acc_user,
+                        acc_skin.as_deref(),
+                        acc_model.as_deref(),
+                        acc_cape.as_deref(),
+                        &providers,
+                    )
+                })
+                .await,
+            )
+        } else {
+            None
+        }
+    };
+
+    let manifest_fut = load_vanilla_manifest(state, &instance.mc_version);
+    let java_fut = resolve_java_path(
+        app.as_ref(),
+        state,
+        &instance,
+        &settings,
+        required_java,
+        instance_id,
+    );
+
+    let (prelaunch_res, repair_res, csl_config_res, manifest_res, java_res) =
+        tokio::join!(prelaunch_fut, repair_fut, csl_config_fut, manifest_fut, java_fut);
+
+    if let Some(res) = prelaunch_res {
+        for w in res.warnings {
+            append_and_emit_log(&app, &state.instance_logs, instance_id, "WARN", w).await;
+        }
+    }
+
+    if let Ok(Ok(repairs)) = repair_res {
         if !repairs.is_empty() {
             for action in &repairs {
                 append_and_emit_log(
@@ -203,9 +268,7 @@ async fn launch_instance_inner(
     }
 
     // In-Game Skin Sync via CustomSkinLoader LocalSkin + direct online fallbacks (no localhost server!)
-    if settings.enable_multi_platform_skins && instance.loader != ModLoader::Vanilla {
-        let cache_dir = state.storage.cache_dir();
-
+    if need_csl {
         // A previous launch may have left CustomSkinLoader disabled (or the user toggled
         // the mod off). Skin sync cannot work without the mod, so re-enable it first.
         if let Some(enabled) = crate::modpack::ensure_custom_skin_loader_enabled(&game_dir) {
@@ -254,46 +317,31 @@ async fn launch_instance_inner(
             }
         }
 
-        let csl_dir = game_dir.clone();
-        let acc_user = account.username.clone();
-        let acc_skin = account.skin_path.clone();
-        let acc_model = account.skin_model.clone();
-        let acc_cape = account.cape_path.clone();
-        let providers = settings.skin_providers.clone();
-        match tokio::task::spawn_blocking(move || {
-            crate::skins::write_custom_skin_loader_local_config(
-                &csl_dir,
-                &acc_user,
-                acc_skin.as_deref(),
-                acc_model.as_deref(),
-                acc_cape.as_deref(),
-                &providers,
-            )
-        })
-        .await
-        {
-            Ok(Ok(_)) => {
-                append_and_emit_log(
-                    &app,
-                    &state.instance_logs,
-                    instance_id,
-                    "INFO",
-                    "[Skins] Synced CustomSkinLoader LocalSkin + online platform fallbacks"
-                        .to_string(),
-                )
-                .await;
+        if let Some(csl_res) = csl_config_res {
+            match csl_res {
+                Ok(Ok(_)) => {
+                    append_and_emit_log(
+                        &app,
+                        &state.instance_logs,
+                        instance_id,
+                        "INFO",
+                        "[Skins] Synced CustomSkinLoader LocalSkin + online platform fallbacks"
+                            .to_string(),
+                    )
+                    .await;
+                }
+                Ok(Err(err)) => {
+                    append_and_emit_log(
+                        &app,
+                        &state.instance_logs,
+                        instance_id,
+                        "WARN",
+                        format!("[Skins] Failed to write CustomSkinLoader.json: {}", err),
+                    )
+                    .await;
+                }
+                Err(_) => {}
             }
-            Ok(Err(err)) => {
-                append_and_emit_log(
-                    &app,
-                    &state.instance_logs,
-                    instance_id,
-                    "WARN",
-                    format!("[Skins] Failed to write CustomSkinLoader.json: {}", err),
-                )
-                .await;
-            }
-            Err(_) => {}
         }
     } else if instance.loader == ModLoader::Vanilla
         && account
@@ -315,28 +363,8 @@ async fn launch_instance_inner(
         }
     }
 
-    let versions_dir = state.storage.versions_dir();
-    let libraries_dir = state.storage.libraries_dir();
-    let assets_dir = state.storage.assets_dir();
-    let cache_dir = state.storage.cache_dir();
-    // Per-version natives dir cleaned before extraction so wrong-arch/stale DLLs never persist
-    let natives_dir = game_dir.join("natives").join(&instance.mc_version);
-
-    // 1. Load base Vanilla manifest
-    let mut manifest = load_vanilla_manifest(state, &instance.mc_version).await?;
-
-    // 2. Resolve exact Java runtime by MC version (auto-downloading Temurin if missing)
-    let required_java = recommended_java_major_for_mc(&instance.mc_version);
-
-    let (java_path, actual_java_major) = resolve_java_path(
-        app.as_ref(),
-        state,
-        &instance,
-        &settings,
-        required_java,
-        instance_id,
-    )
-    .await?;
+    let mut manifest = manifest_res?;
+    let (java_path, actual_java_major) = java_res?;
     append_and_emit_log(
         &app,
         &state.instance_logs,
@@ -373,6 +401,7 @@ async fn launch_instance_inner(
                 url: client_dl.url.clone(),
                 dest_path: client_jar_path.clone(),
                 expected_sha1: client_dl.sha1.clone(),
+                expected_size: client_dl.size,
                 label: format!("client-{}.jar", instance.mc_version),
             }],
             1,
@@ -456,10 +485,16 @@ async fn launch_instance_inner(
             classpath_entries.push(dest.clone());
 
             if !url.is_empty() {
+                let expected_size = lib
+                    .downloads
+                    .as_ref()
+                    .and_then(|d| d.artifact.as_ref())
+                    .and_then(|a| a.size);
                 core_tasks.push(DownloadTask {
                     url,
                     dest_path: dest,
                     expected_sha1: sha1,
+                    expected_size,
                     label: lib.name.clone(),
                 });
             }
@@ -476,6 +511,7 @@ async fn launch_instance_inner(
                     url,
                     dest_path: dest,
                     expected_sha1: sha1,
+                    expected_size: resolve_library_native_size(lib),
                     label: format!("{} (natives)", lib.name),
                 });
             }
@@ -533,6 +569,7 @@ async fn launch_instance_inner(
                 url: asset_info.url.clone(),
                 dest_path: index_path.clone(),
                 expected_sha1: asset_info.sha1.clone(),
+                expected_size: asset_info.size,
                 label: format!("asset-index-{}.json", asset_info.id),
             }],
             1,
@@ -548,12 +585,23 @@ async fn launch_instance_inner(
 
         let mut seen_hashes: HashSet<String> = HashSet::new();
         let mut asset_tasks: Vec<DownloadTask> = Vec::new();
+        let mut fast_verified_assets = 0usize;
         for (_name, obj) in asset_index.objects {
             if obj.hash.len() < 2 || !seen_hashes.insert(obj.hash.clone()) {
                 continue;
             }
             let prefix = &obj.hash[..2];
             let dest = assets_dir.join("objects").join(prefix).join(&obj.hash);
+            // PrismLauncher/Theseus fast-path: content-addressed asset objects whose on-disk
+            // byte size already matches the Mojang index skip expensive full SHA-1 re-hashing.
+            if obj.size > 0
+                && fs::metadata(&dest)
+                    .map(|m| m.is_file() && m.len() == obj.size)
+                    .unwrap_or(false)
+            {
+                fast_verified_assets += 1;
+                continue;
+            }
             let url = format!(
                 "https://resources.download.minecraft.net/{}/{}",
                 prefix, obj.hash
@@ -562,35 +610,54 @@ async fn launch_instance_inner(
                 url,
                 dest_path: dest,
                 expected_sha1: Some(obj.hash.clone()),
+                expected_size: Some(obj.size),
                 label: obj.hash,
             });
         }
 
-        append_and_emit_log(
-            &app,
-            &state.instance_logs,
-            instance_id,
-            "INFO",
-            format!("Verifying {} Minecraft asset objects...", asset_tasks.len()),
-        )
-        .await;
+        if asset_tasks.is_empty() {
+            append_and_emit_log(
+                &app,
+                &state.instance_logs,
+                instance_id,
+                "INFO",
+                format!(
+                    "All {} Minecraft asset objects already cached (instant size check).",
+                    fast_verified_assets
+                ),
+            )
+            .await;
+        } else {
+            append_and_emit_log(
+                &app,
+                &state.instance_logs,
+                instance_id,
+                "INFO",
+                format!(
+                    "Downloading {} missing/updated Minecraft assets ({} already cached)...",
+                    asset_tasks.len(),
+                    fast_verified_assets
+                ),
+            )
+            .await;
 
-        download_files_parallel(
-            app.as_ref(),
-            &state.http_client,
-            asset_tasks,
-            settings.concurrent_downloads,
-            instance_id,
-            "assets",
-        )
-        .await?;
+            download_files_parallel(
+                app.as_ref(),
+                &state.http_client,
+                asset_tasks,
+                settings.concurrent_downloads,
+                instance_id,
+                "assets",
+            )
+            .await?;
+        }
     }
 
-    // 7. Clean per-version natives dir & extract host-arch native DLLs
+    // 7. Stamp-cached native DLL extraction (skips re-extraction when native jars are unchanged)
     let natives_dir_clone = natives_dir.clone();
     let native_jars_clone = native_jar_paths.clone();
     let extracted = tokio::task::spawn_blocking(move || {
-        extract_native_jars(&native_jars_clone, &natives_dir_clone)
+        extract_native_jars_cached(&native_jars_clone, &natives_dir_clone)
     })
     .await
     .context("Native extraction task panicked")??;
@@ -680,6 +747,14 @@ async fn launch_instance_inner(
             account.xuid.clone().unwrap_or_else(|| "0".to_string()),
         );
         vars.insert("user_type", "msa".to_string());
+    } else if account.account_type == AccountType::Custom {
+        vars.insert(
+            "auth_access_token",
+            account.access_token.clone().unwrap_or_default(),
+        );
+        vars.insert("clientid", "0".to_string());
+        vars.insert("auth_xuid", "0".to_string());
+        vars.insert("user_type", "mojang".to_string());
     } else {
         vars.insert("auth_access_token", "0".to_string());
         vars.insert("clientid", "0".to_string());
@@ -696,6 +771,33 @@ async fn launch_instance_inner(
     vars.insert("classpath", classpath.clone());
 
     let mut full_args: Vec<String> = Vec::new();
+    // Attach authlib-injector automatically for custom Yggdrasil server accounts
+    if account.account_type == AccountType::Custom {
+        if let Some(ref auth_url) = account.auth_server_url {
+            match crate::auth::ensure_authlib_injector_jar(&state.http_client, &cache_dir).await {
+                Ok(jar_path) => {
+                    let jar_str = strip_windows_verbatim(
+                        &fs::canonicalize(&jar_path).unwrap_or(jar_path),
+                    );
+                    full_args.push(format!("-javaagent:{}={}", jar_str, auth_url));
+                    append_and_emit_log(
+                        &app,
+                        &state.instance_logs,
+                        instance_id,
+                        "INFO",
+                        format!("[UmeAuth] Attached authlib-injector -> {}", auth_url),
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    anyhow::bail!(
+                        "Không tải được authlib-injector.jar cho tài khoản Server riêng: {}",
+                        e
+                    );
+                }
+            }
+        }
+    }
     full_args.extend(jvm_flags_resp.flags);
     full_args.push(format!("-Djava.library.path={}", natives_str));
     full_args.push(format!("-Dorg.lwjgl.librarypath={}", natives_str));
@@ -814,6 +916,24 @@ async fn launch_instance_inner(
         }
     }
 
+    // 10b. Apply smooth gameplay runtime tweaks (disable Windows 11 EcoQoS + dGPU hint)
+    // and hold 1ms timer resolution guard while Minecraft is running.
+    let timer_guard = if settings.enable_gamemode_tweaks {
+        let jp_smooth = PathBuf::from(&java_path);
+        if let Ok(notes) = tokio::task::spawn_blocking(move || {
+            apply_smooth_game_runtime_tweaks(pid, &jp_smooth)
+        })
+        .await
+        {
+            for note in notes {
+                append_and_emit_log(&app, &state.instance_logs, instance_id, "INFO", note).await;
+            }
+        }
+        Some(TimerResolutionGuard::acquire_1ms())
+    } else {
+        None
+    };
+
     // 11. Register running process
     {
         let mut running = state.running_processes.lock().await;
@@ -911,7 +1031,9 @@ async fn launch_instance_inner(
         let restore_window = settings.close_launcher_on_launch;
         let rpc_exit = Arc::clone(&state.discord_rpc);
         tokio::spawn(async move {
+            let _timer_guard = timer_guard;
             let status = child.wait().await;
+            drop(_timer_guard);
             let (exit_code, success) = match status {
                 Ok(s) => (s.code(), s.success()),
                 Err(_) => (None, false),
@@ -1195,6 +1317,18 @@ fn truncate_reason(s: &str) -> String {
         out.push('…');
         out
     }
+}
+
+fn resolve_library_native_size(lib: &Library) -> Option<u64> {
+    let raw_classifier = lib.natives.as_ref()?.get(current_mojang_os())?;
+    let arch_bits = if cfg!(target_pointer_width = "64") { "64" } else { "32" };
+    let classifier = raw_classifier.replace("${arch}", arch_bits);
+    lib.downloads
+        .as_ref()?
+        .classifiers
+        .as_ref()?
+        .get(&classifier)?
+        .size
 }
 
 fn strip_windows_verbatim(path: &Path) -> String {
@@ -1874,6 +2008,7 @@ mod tests {
                     url: client_dl.url.clone(),
                     dest_path: client_jar_path.clone(),
                     expected_sha1: client_dl.sha1.clone(),
+                    expected_size: client_dl.size,
                     label: format!("client-{}.jar", inst.mc_version),
                 }],
                 1,
@@ -1933,6 +2068,11 @@ mod tests {
                         url,
                         dest_path: dest,
                         expected_sha1: sha1,
+                        expected_size: lib
+                            .downloads
+                            .as_ref()
+                            .and_then(|d| d.artifact.as_ref())
+                            .and_then(|a| a.size),
                         label: lib.name.clone(),
                     });
                 }
@@ -1944,8 +2084,8 @@ mod tests {
 
         let game_dir = PathBuf::from(&inst.game_dir);
         let natives_dir = game_dir.join("natives").join(&inst.mc_version);
-        let extracted = extract_native_jars(&native_jar_paths, &natives_dir)
-            .expect("extract_native_jars failed");
+        let extracted = extract_native_jars_cached(&native_jar_paths, &natives_dir)
+            .expect("extract_native_jars_cached failed");
         println!("Extracted {} x64 native DLLs to {}", extracted, natives_dir.display());
 
         // Verify lwjgl.dll is x64 (PE machine 0x8664)!

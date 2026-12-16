@@ -271,8 +271,29 @@ impl Storage {
 
     fn save_json<T: serde::Serialize>(&self, path: &Path, value: &T) -> Result<()> {
         let json = serde_json::to_string_pretty(value)?;
-        fs::write(path, json)
-            .with_context(|| format!("Failed to write JSON file: {}", path.display()))?;
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("data.json");
+        let tmp_path = path.with_file_name(format!(
+            "{}.tmp.{}",
+            file_name,
+            Uuid::new_v4().simple()
+        ));
+        fs::write(&tmp_path, json.as_bytes())
+            .with_context(|| format!("Failed to write temp JSON file: {}", tmp_path.display()))?;
+        if let Err(rename_err) = fs::rename(&tmp_path, path) {
+            // Windows fallback if destination is transiently locked: direct write then remove temp
+            let write_res = fs::write(path, json.as_bytes());
+            let _ = fs::remove_file(&tmp_path);
+            write_res.with_context(|| {
+                format!(
+                    "Failed to save JSON file {} (rename: {})",
+                    path.display(),
+                    rename_err
+                )
+            })?;
+        }
         Ok(())
     }
 
@@ -329,6 +350,8 @@ impl Storage {
             refresh_token: None,
             expires_at: None,
             xuid: None,
+            auth_server_url: None,
+            client_token: None,
             created_at: Utc::now().to_rfc3339(),
             last_used_at: None,
         };
@@ -473,6 +496,8 @@ impl Storage {
                 refresh_token,
                 expires_at: Some(expires_at),
                 xuid,
+                auth_server_url: None,
+                client_token: None,
                 created_at: Utc::now().to_rfc3339(),
                 last_used_at: None,
             };
@@ -504,6 +529,63 @@ impl Storage {
         let updated = acc.clone();
         self.save_json(&self.accounts_path(), &*accounts)?;
         Ok(updated)
+    }
+
+    pub fn upsert_custom_server_account(
+        &self,
+        username: &str,
+        uuid: &str,
+        auth_server_url: &str,
+        access_token: String,
+        client_token: String,
+    ) -> Result<Account> {
+        let mut accounts = self.accounts.lock().unwrap();
+        let norm_url = auth_server_url.trim().trim_end_matches('/').to_string();
+        let existing_idx = accounts.iter().position(|a| {
+            a.account_type == AccountType::Custom
+                && a.username.eq_ignore_ascii_case(username)
+                && a.auth_server_url
+                    .as_deref()
+                    .map(|u| u.trim_end_matches('/').eq_ignore_ascii_case(&norm_url))
+                    .unwrap_or(false)
+        });
+
+        let account = if let Some(idx) = existing_idx {
+            let acc = &mut accounts[idx];
+            acc.username = username.to_string();
+            acc.uuid = uuid.to_string();
+            acc.access_token = Some(access_token);
+            acc.client_token = Some(client_token);
+            acc.auth_server_url = Some(norm_url);
+            acc.clone()
+        } else {
+            let acc = Account {
+                id: Uuid::new_v4().to_string(),
+                username: username.to_string(),
+                uuid: uuid.to_string(),
+                account_type: AccountType::Custom,
+                skin_url: None,
+                skin_path: None,
+                skin_model: Some("classic".to_string()),
+                skin_source: None,
+                skin_username_override: None,
+                cape_path: None,
+                cape_source: None,
+                access_token: Some(access_token),
+                refresh_token: None,
+                expires_at: None,
+                xuid: None,
+                auth_server_url: Some(norm_url),
+                client_token: Some(client_token),
+                created_at: Utc::now().to_rfc3339(),
+                last_used_at: None,
+            };
+            accounts.push(acc.clone());
+            acc
+        };
+
+        self.save_json(&self.accounts_path(), &*accounts)?;
+        Ok(account)
     }
 
     /// Updates only the skin model for an account whose skin texture is managed remotely

@@ -1,6 +1,6 @@
 export type ModLoader = "vanilla" | "fabric" | "forge" | "neoforge" | "quilt";
 
-export type AccountType = "offline" | "microsoft";
+export type AccountType = "offline" | "microsoft" | "custom";
 
 export type GcProfile =
   | "aikar"
@@ -28,6 +28,7 @@ export interface Account {
   skinUsernameOverride?: string | null;
   capePath?: string | null;
   capeSource?: string | null;
+  authServerUrl?: string | null;
   createdAt: string;
   lastUsedAt: string | null;
 }
@@ -328,6 +329,31 @@ export interface ModpackUpdateApplyResult {
   overridesApplied: number;
   backupPath: string | null;
   warnings: string[];
+}
+
+export interface ServerModDiff {
+  modId: string;
+  serverVersion: string;
+  clientVersion: string | null;
+  clientFilename: string | null;
+  disabledFilename: string | null;
+}
+
+export interface ServerModCheckResult {
+  serverAddress: string;
+  serverVersion: string | null;
+  motd: string | null;
+  playersOnline: number | null;
+  playersMax: number | null;
+  serverModCount: number;
+  clientModCount: number;
+  serverExposesMods: boolean;
+  readyToJoin: boolean;
+  missingMods: ServerModDiff[];
+  versionMismatches: ServerModDiff[];
+  serverOnlyMods: ServerModDiff[];
+  clientOnlyMods: string[];
+  note: string | null;
 }
 
 export type AssetType = "resourcepack" | "shader" | "datapack";

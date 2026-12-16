@@ -77,6 +77,7 @@ pub fn build_jvm_flags_for_java(
     // Never pre-touch the heap: committing the full -Xmx up front is a common cause of
     // Windows commit-limit exhaustion when a server or another game is running.
     let supports_g1_periodic_uncommit = java_major.map(|m| m >= 12).unwrap_or(true);
+    let is_java_17_plus = java_major.map(|m| m >= 17).unwrap_or(true);
     let soft_max_mb = ((max_mb as u64 * 9 / 10) as u32).max(512);
     let ci_threads = req
         .cpu_threads
@@ -114,6 +115,13 @@ pub fn build_jvm_flags_for_java(
             if supports_g1_periodic_uncommit {
                 flags.push("-XX:G1PeriodicGCInterval=60000".to_string());
                 flags.push("-XX:+G1PeriodicGCInvokesConcurrent".to_string());
+            }
+            if is_java_17_plus {
+                flags.extend([
+                    "-XX:+UseStringDeduplication".to_string(),
+                    "-XX:+AlwaysActAsServerClassMachine".to_string(),
+                    "-Dsun.rmi.dgc.server.gcInterval=2147483646".to_string(),
+                ]);
             }
             flags.extend([
                 "-Djava.net.preferIPv4Stack=true".to_string(),
@@ -248,7 +256,14 @@ pub fn build_jvm_flags_for_java(
 
     for extra in &req.extra_args {
         let trimmed = extra.trim();
-        if !trimmed.is_empty() {
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Prevent user-supplied -Xmx / -Xms from colliding with the launcher's RAM Guard flags
+        if trimmed.starts_with("-Xmx") || trimmed.starts_with("-Xms") {
+            continue;
+        }
+        if !flags.iter().any(|existing| existing == trimmed) {
             flags.push(trimmed.to_string());
         }
     }
@@ -402,5 +417,36 @@ mod tests {
         assert!(res.flags.contains(&"-XX:G1NewSizePercent=40".to_string()));
         assert!(res.flags.contains(&"-XX:+ExplicitGCInvokesConcurrent".to_string()));
         assert!(!res.flags.contains(&"-XX:+AlwaysPreTouch".to_string()));
+    }
+
+    #[test]
+    fn test_g1_low_latency_smooth_frame_pacing_flags_java17_plus() {
+        let req = JvmFlagsRequest {
+            min_memory_mb: 512,
+            max_memory_mb: 8192,
+            gc_profile: GcProfile::G1LowLatency,
+            cpu_threads: Some(8),
+            use_hypercraft_agent: false,
+            agent_jar_path: None,
+            extra_args: vec![],
+        };
+
+        for java_ver in [Some(17), Some(21), None] {
+            let res = build_jvm_flags_for_java(&req, java_ver);
+            assert!(res.flags.contains(&"-XX:+UseStringDeduplication".to_string()));
+            assert!(res.flags.contains(&"-XX:+AlwaysActAsServerClassMachine".to_string()));
+            assert!(res
+                .flags
+                .contains(&"-Dsun.rmi.dgc.server.gcInterval=2147483646".to_string()));
+        }
+
+        for legacy_ver in [Some(8), Some(11)] {
+            let res = build_jvm_flags_for_java(&req, legacy_ver);
+            assert!(!res.flags.contains(&"-XX:+UseStringDeduplication".to_string()));
+            assert!(!res.flags.contains(&"-XX:+AlwaysActAsServerClassMachine".to_string()));
+            assert!(!res
+                .flags
+                .contains(&"-Dsun.rmi.dgc.server.gcInterval=2147483646".to_string()));
+        }
     }
 }

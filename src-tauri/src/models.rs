@@ -15,6 +15,7 @@ pub enum ModLoader {
 pub enum AccountType {
     Offline,
     Microsoft,
+    Custom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +72,10 @@ pub struct Account {
     pub expires_at: Option<i64>,
     #[serde(default)]
     pub xuid: Option<String>,
+    #[serde(default)]
+    pub auth_server_url: Option<String>,
+    #[serde(default)]
+    pub client_token: Option<String>,
     pub created_at: String,
     pub last_used_at: Option<String>,
 }
@@ -484,5 +489,36 @@ pub struct ModpackUpdateApplyResult {
     pub overrides_applied: usize,
     pub backup_path: Option<String>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerModDiff {
+    pub mod_id: String,
+    pub server_version: String,
+    pub client_version: Option<String>,
+    pub client_filename: Option<String>,
+    pub disabled_filename: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerModCheckResult {
+    pub server_address: String,
+    pub server_version: Option<String>,
+    pub motd: Option<String>,
+    pub players_online: Option<u64>,
+    pub players_max: Option<u64>,
+    pub server_mod_count: usize,
+    pub client_mod_count: usize,
+    pub server_exposes_mods: bool,
+    pub ready_to_join: bool,
+    pub missing_mods: Vec<ServerModDiff>,
+    pub version_mismatches: Vec<ServerModDiff>,
+    #[serde(default)]
+    pub server_only_mods: Vec<ServerModDiff>,
+    #[serde(default)]
+    pub client_only_mods: Vec<String>,
+    pub note: Option<String>,
 }
 

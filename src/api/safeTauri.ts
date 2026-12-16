@@ -28,6 +28,7 @@ import type {
   PrelaunchOptimizationResult,
   RecommendedFpsMod,
   ResolvedSkin,
+  ServerModCheckResult,
   SystemSpecs,
   UpdateInstanceRequest,
 } from "../types/launcher";
@@ -1045,6 +1046,32 @@ export const api = {
   ): Promise<ModpackUpdateApplyResult> {
     if (isTauriRuntime()) return tauriApi.updateInstanceModpackFromFile(instanceId, filePath);
     throw new Error("Tauri runtime required to update modpack.");
+  },
+
+  async loginCustomAuthServer(
+    serverUrl: string,
+    username: string,
+    password: string
+  ): Promise<Account> {
+    if (isTauriRuntime()) return tauriApi.loginCustomAuthServer(serverUrl, username, password);
+    throw new Error("Tauri runtime required.");
+  },
+
+  async registerCustomAuthServer(
+    serverUrl: string,
+    username: string,
+    password: string
+  ): Promise<Account> {
+    if (isTauriRuntime()) return tauriApi.registerCustomAuthServer(serverUrl, username, password);
+    throw new Error("Tauri runtime required.");
+  },
+
+  async checkServerMods(
+    instanceId: string,
+    serverAddress: string
+  ): Promise<ServerModCheckResult> {
+    if (isTauriRuntime()) return tauriApi.checkServerMods(instanceId, serverAddress);
+    throw new Error("Tauri runtime required.");
   },
 
   async listenEvent<T>(eventName: string, handler: (payload: T) => void): Promise<UnlistenFn> {
